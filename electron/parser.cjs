@@ -1,19 +1,22 @@
 'use strict';
 /**
- * Coordinate-aware offline PDF -> Quiz parser built on pdfjs-dist.
+ * Coordinate-aware offline PDF -> Quiz parser powered by MuPDF (WASM).
  *
  * Features:
- *  - Proper CMap + standard font data configuration for Turkish subset fonts.
- *  - Watermark removal (rotated transforms + abnormally large font sizes).
+ *  - Primary & mandatory MuPDF WASM extractor (page.toStructuredText("preserve-whitespace"))
+ *    preventing pdfjs-dist Form XObject subset font /ToUnicode collisions (e.g., ArialTurkish).
+ *  - Watermark removal (rotated line direction + abnormally large font sizes > 16pt).
  *  - Top/bottom margin, copyright boilerplate, and repeating header/footer filtering.
  *  - Automatic two-column gutter detection & independent column reading order.
  *  - Horizontal two-row answer key tables (x-aligned) + classic key formats.
  *  - Multi-booklet (A Grubu / B Grubu) detection & splitting.
- *  - Image-based question detection (empty option texts / image cues on image pages).
+ *  - Multi-line itemized stem preservation (I., II., III., IV., paragraph gaps, bold transitions).
+ *  - Image-based question detection + garbled CID-shifted option sanity detector.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
@@ -50,8 +53,22 @@ const BOOKLET_HINT_RE =
 const IMAGE_CUE_RE =
   /(?:yukar[ıi]daki|a[şs]a[ğg][ıi]daki|yandaki|[şs]ekildeki|verilen)\s+(?:ikon|g[öo]rsel|[şs]ekil|resim|grafik|diyagram|foto[ğg]raf)|(?:above|below|following)\s+(?:icon|image|figure|diagram|picture|chart)/i;
 
+const ITEM_START_RE = /^(?:(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-]\s+|\d{1,2}\s*[.)-]\s+|[•●▪▸\-–—]\s+)/;
+
+const PROMPT_TRANSITION_RE =
+  /^(?:Yukar[ıi]daki(?:lerden)?|Yukar[ıi]da\s+verilen|Buna\s+g[öo]re|Bu\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere|duruma)\s+g[öo]re|A[şs]a[ğg][ıi]dakilerden\s+hangisi)/i;
+
+// Common technical / exam acronyms that legitimately have no vowels and >= 5 chars
+const KNOWN_ACRONYMS = new Set([
+  'HTTPS', 'HTML5', 'XHTML', 'DHTML', 'MSSQL', 'MYSQL', 'NOSQL', 'RDBMS', 'SCORM',
+  'SFTP', 'SMTP', 'DHCP', 'CRUD', 'MVVM', 'GDPR', 'KVKK', 'TBMM', 'OSYM', 'KPSS',
+  'WSDL', 'XSLT', 'XPATH', 'VLAN', 'WLAN', 'CSRF', 'DDOS', 'MITM', 'NTLM', 'LDAP',
+  'SAML', 'CMYK', 'WCAG', 'NVME', 'HDMI', 'VRAM', 'PBKDF', 'BCRYPT', 'SCRYPT',
+  'XMLHTTP', 'TCP/IP', 'HTTPS/SSL',
+]);
+
 // ---------------------------------------------------------------------------
-// Text normalization helpers
+// Text normalization, itemized stem formatting & garbled-option detector
 // ---------------------------------------------------------------------------
 
 function normalizeItemStr(raw) {
@@ -100,107 +117,267 @@ function median(nums) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-// ---------------------------------------------------------------------------
-// pdfjs-dist loader with CMap + StandardFontData paths (works in dev & asar)
-// ---------------------------------------------------------------------------
+/**
+ * Formats question stems so itemized lists (I., II., III., IV.) and final question prompts
+ * stay readable line-by-line rather than collapsing into a single flat paragraph.
+ * Safe to run on both Local and Smart AI extracted question stems.
+ */
+function formatQuestionStem(rawStem) {
+  if (!rawStem) return '';
+  let s = String(rawStem)
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 
-function resolvePdfjsAssetDir(sub) {
-  const pkgDir = path.dirname(require.resolve('pdfjs-dist/package.json'));
-  const unpacked = pkgDir.replace(/([\\/])app\.asar([\\/])/i, '$1app.asar.unpacked$2');
-  const base = fs.existsSync(path.join(unpacked, sub)) ? unpacked : pkgDir;
-  return path.join(base, sub) + path.sep;
-}
+  // 1. If the stem contains "I. ..." (Roman itemized statements), split any inline II. / III. / IV. / V. / VI. onto new lines
+  if (/(?:^|\n|\s)I\.\s+\S/.test(s)) {
+    s = s.replace(/([^\n])\s+(II|III|IV|V|VI)\.\s+(?=[A-ZÇĞİÖŞÜa-zçğıöşü0-9"“'‘])/g, '$1\n$2. ');
+    s = s.replace(/([.:])\s+(I\.\s+(?=[A-ZÇĞİÖŞÜa-zçğıöşü]))/g, '$1\n$2');
+  }
 
-let pdfjsPromise = null;
-async function loadPdfjs() {
-  if (!pdfjsPromise) pdfjsPromise = import('pdfjs-dist/legacy/build/pdf.mjs');
-  return pdfjsPromise;
+  // 2. On the last Roman-numeral item line, separate any trailing question sentence onto its own paragraph
+  // e.g. "IV. Varsayılan kurulumla gelir. Drupal İçerik Yapılandırma Aracı ile ilgili yukarıda verilenlerden hangileri doğrudur?"
+  const lines = s.split('\n');
+  let lastRomanIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[i])) lastRomanIdx = i;
+  }
+  if (lastRomanIdx >= 0) {
+    const ln = lines[lastRomanIdx];
+    const m = ln.match(
+      /^((?:I|II|III|IV|V|VI)\.\s+.+?[.!?:])\s+([A-ZÇĞİÖŞÜ][^\n]*(?:yukar[ıi]da|hangisi|hangileri|do[ğg]rudur|yanl[ıi][şs]t[ıi]r|a[şs]a[ğg][ıi]dakilerden|\?)\s*)$/i
+    );
+    if (m) {
+      lines.splice(lastRomanIdx, 1, m[1].trim(), '', m[2].trim());
+      s = lines.join('\n');
+    } else if (
+      lastRomanIdx + 1 < lines.length &&
+      lines[lastRomanIdx + 1].trim() !== '' &&
+      !/^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[lastRomanIdx + 1])
+    ) {
+      lines.splice(lastRomanIdx + 1, 0, '');
+      s = lines.join('\n');
+    }
+  }
+
+  // 3. Ensure capitalized sentence-initial Turkish prompt transitions start a clean paragraph (\n\n)
+  const capTransition =
+    '(?:Yukar[ıi]dakilerden|Yukar[ıi]da\\s+verilen(?:lere)?|Yukar[ıi]daki\\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada)|Buna\\s+g[öo]re,|Bu\\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere)\\s+g[öo]re)';
+  s = s.replace(new RegExp(`([.?!:])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
+  s = s.replace(new RegExp(`([^\\n])\\n(${capTransition})`, 'g'), '$1\n\n$2');
+
+  return s.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
- * Extracts coordinate-aware items for every page in a PDF buffer.
- * Each item: { str, x, y, width, height, fontSize, a, b, c, d, rotated }
+ * Garbled CID-shifted option sanity detector.
+ * Catches strings like "TJRUQFYJX" (Templates), "KF^SFP PTI" (Kaynak kod), "X^XYJR", etc.
+ * while ignoring real acronyms (HTTPS, HTML, CSS, CMS, SQL, PHP, İYS, etc.) and Roman numerals.
  */
-async function extractPdfPages(buffer) {
-  const pdfjs = await loadPdfjs();
-  const cMapUrl = resolvePdfjsAssetDir('cmaps');
-  const standardFontDataUrl = resolvePdfjsAssetDir('standard_fonts');
+function isGarbledText(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
 
-  const doc = await pdfjs.getDocument({
-    data: new Uint8Array(buffer),
-    cMapUrl,
-    cMapPacked: true,
-    standardFontDataUrl,
-    useSystemFonts: true,
-    isEvalSupported: false,
-    verbosity: 0,
-  }).promise;
+  // Embedded CID-shift ASCII punctuation inside uppercase words: e.g. KF^SFP, X^XYJR, K[Q
+  if (/(?:^|\s)[A-Z]*[\^`\[\]\\][A-Z]+|(?:^|\s)[A-Z]+[\^`\[\]\\][A-Z]*/.test(s)) {
+    return true;
+  }
 
-  const OPS = pdfjs.OPS || {};
-  const imageOps = new Set(
-    [
-      OPS.paintImageXObject,
-      OPS.paintInlineImageXObject,
-      OPS.paintImageXObjectRepeat,
-      OPS.paintJpegXObject,
-    ].filter((v) => v !== undefined)
-  );
+  const tokens = s.split(/\s+/);
+  for (const rawTok of tokens) {
+    const tok = rawTok.replace(/^[,.:;()"'“”‘’]+|[,.:;()"'“”‘’]+$/g, '');
+    if (tok.length < 5) continue;
+    // Skip known technical acronyms and Roman numeral chains
+    if (KNOWN_ACRONYMS.has(tok.toUpperCase())) continue;
+    if (/^[IVX]+$/.test(tok)) continue;
+    // Must be an ALL-CAPS ASCII token (CID -27 shift of lowercase a-z maps into F-Z + [\]^_)
+    if (!/^[A-Z[\]^_]+$/.test(tok)) continue;
 
-  const pages = [];
-  try {
-    for (let p = 1; p <= doc.numPages; p++) {
-      const page = await doc.getPage(p);
-      const viewport = page.getViewport({ scale: 1 });
-      const offsetX = page.view?.[0] || 0;
-      const offsetY = page.view?.[1] || 0;
-      const pageWidth = viewport.width;
-      const pageHeight = viewport.height;
+    // 1. Zero vowels for length >= 5 (e.g. "KFXPQ", "TJRQF")
+    if (!/[AEIOU]/.test(tok)) return true;
 
-      const content = await page.getTextContent({ includeMarkedContent: false });
-      const rawItems = [];
-      for (const it of content.items) {
-        if (typeof it.str !== 'string') continue;
-        const str = normalizeItemStr(it.str);
-        if (!str.trim()) continue;
-        const [a, b, c, d, tx, ty] = it.transform || [10, 0, 0, 10, 0, 0];
-        const rotated = Math.abs(b) > 0.1 || Math.abs(c) > 0.1;
-        const fontSize = Math.hypot(c, d) || Math.hypot(a, b) || Math.abs(it.height) || 10;
-        rawItems.push({
-          str,
-          x: tx - offsetX,
-          y: ty - offsetY,
-          width: Math.abs(it.width || 0),
-          height: Math.abs(it.height || fontSize),
-          fontSize,
-          a,
-          b,
-          c,
-          d,
-          rotated,
-        });
-      }
+    // 2. Long all-caps token (>= 6 chars) with NO 'A' and NO 'E' (which CID -27 never produces!)
+    //    AND 4+ consecutive consonants (e.g. "TJRUQFYJX" -> has "QFYJX" and no A/E!)
+    if (tok.length >= 6 && !/[AE]/.test(tok) && /[BCDFGHJKLMNPQRSTVWXYZ]{4,}/.test(tok)) {
+      return true;
+    }
+  }
+  return false;
+}
 
-      let hasImages = false;
-      try {
-        const opList = await page.getOperatorList();
-        if (opList?.fnArray) {
-          for (let k = 0; k < opList.fnArray.length; k++) {
-            if (imageOps.has(opList.fnArray[k])) {
-              hasImages = true;
-              break;
-            }
-          }
+// ---------------------------------------------------------------------------
+// Primary & Mandatory MuPDF (WASM) Loader (dev & app.asar.unpacked safe)
+// ---------------------------------------------------------------------------
+
+let mupdfPromise = null;
+async function loadMupdf() {
+  if (!mupdfPromise) {
+    mupdfPromise = (async () => {
+      const rel = path.join('node_modules', 'mupdf', 'dist', 'mupdf.js');
+      const localPath = path.join(__dirname, '..', rel);
+      const candidates = [
+        process.resourcesPath ? path.join(process.resourcesPath, 'app.asar.unpacked', rel) : '',
+        localPath.replace(/([\\/])app\.asar([\\/])/i, '$1app.asar.unpacked$2'),
+        localPath,
+      ].filter(Boolean);
+
+      for (const p of candidates) {
+        if (fs.existsSync(p)) {
+          return await import(pathToFileURL(p).href);
         }
-      } catch {
-        // non-fatal
       }
+      return await import('mupdf');
+    })().catch((err) => {
+      mupdfPromise = null;
+      console.error('[parser] Mandatory MuPDF WASM engine failed to load:', err);
+      throw new Error(`MuPDF failed to load: ${err.message || err}`);
+    });
+  }
+  return mupdfPromise;
+}
 
-      pages.push({ pageNum: p, pageWidth, pageHeight, rawItems, hasImages });
-      page.cleanup();
+/**
+ * Extracts coordinate-aware text spans & image flags for every page using MuPDF WASM.
+ * Uses page.toStructuredText("preserve-whitespace,preserve-images") so each Form XObject's
+ * /ToUnicode CMap is respected cleanly (fixes ArialTurkish CID-shift corruption).
+ *
+ * Coordinates are converted to PDF bottom-up (y = 0 at bottom, y = pageHeight at top).
+ */
+async function extractPdfPages(buffer, { signal, onProgress } = {}) {
+  const mupdf = await loadMupdf();
+  const doc = mupdf.Document.openDocument(buffer, 'application/pdf');
+  const numPages = doc.countPages();
+  const pages = [];
+
+  try {
+    for (let p = 0; p < numPages; p++) {
+      if (signal?.aborted) throw new Error('Cancelled');
+      if (typeof onProgress === 'function') {
+        onProgress({ stage: 'reading', current: p + 1, total: numPages });
+      }
+      // Yield to event loop between pages so UI never freezes during large PDF imports
+      if (p > 0) await new Promise((r) => setImmediate(r));
+
+      const page = doc.loadPage(p);
+      let st = null;
+      try {
+        const [x0, y0, x1, y1] = page.getBounds();
+        const pageWidth = x1 - x0;
+        const pageHeight = y1 - y0;
+
+        st = page.toStructuredText('preserve-whitespace,preserve-images');
+        const rawItems = [];
+        let hasImages = false;
+
+        let lineRotated = false;
+        let span = null;
+
+        const flushSpan = () => {
+          if (!span) return;
+          const str = normalizeItemStr(span.chars.join(''));
+          if (str.trim()) {
+            const width = Math.max(1, span.maxX - span.minX);
+            rawItems.push({
+              str,
+              x: span.minX,
+              y: span.ySum / span.count,
+              width,
+              height: span.fontSize,
+              fontSize: span.fontSize,
+              isBold: span.boldCount > span.count / 2,
+              rotated: span.rotated,
+            });
+          }
+          span = null;
+        };
+
+        st.walk({
+          beginLine(_bbox, _wmode, dir) {
+            flushSpan();
+            // Horizontal LTR text has dir ≈ [1, 0]. Tilted/diagonal watermarks have |dir[1]| > 0.1.
+            const dx = dir ? dir[0] : 1;
+            const dy = dir ? dir[1] : 0;
+            lineRotated = Math.abs(dy) > 0.1 || Math.abs(dx) < 0.85;
+          },
+          endLine() {
+            flushSpan();
+          },
+          onChar(c, origin, font, size, quad) {
+            if (!c) return;
+            const fontSize = Number(size) > 0 ? Number(size) : 10;
+            const left = Math.min(quad[0], quad[4]) - x0;
+            const right = Math.max(quad[2], quad[6]) - x0;
+            const pdfY = pageHeight - (origin[1] - y0);
+            const fontName = font?.getName?.() || '';
+            const isBold = Boolean(font?.isBold?.() || /bold|black|heavy|demi/i.test(fontName));
+
+            if (!span) {
+              span = {
+                chars: [c],
+                minX: left,
+                maxX: Math.max(right, left + fontSize * 0.25),
+                ySum: pdfY,
+                count: 1,
+                fontSize,
+                boldCount: isBold ? 1 : 0,
+                rotated: lineRotated,
+                lastChar: c,
+              };
+              return;
+            }
+
+            const gap = left - span.maxX;
+            const bigGap = gap > Math.max(fontSize * 0.85, 6);
+            const sizeJump = Math.abs(fontSize - span.fontSize) > 2.5;
+            const yJump = Math.abs(pdfY - span.ySum / span.count) > 4;
+
+            if (bigGap || sizeJump || yJump) {
+              flushSpan();
+              span = {
+                chars: [c],
+                minX: left,
+                maxX: Math.max(right, left + fontSize * 0.25),
+                ySum: pdfY,
+                count: 1,
+                fontSize,
+                boldCount: isBold ? 1 : 0,
+                rotated: lineRotated,
+                lastChar: c,
+              };
+              return;
+            }
+
+            // Insert space if there is a visible inter-word gap and neither side is already whitespace
+            if (gap > Math.max(1.2, fontSize * 0.16) && !/\s/.test(span.lastChar) && !/\s/.test(c)) {
+              span.chars.push(' ');
+            }
+            span.chars.push(c);
+            span.minX = Math.min(span.minX, left);
+            span.maxX = Math.max(span.maxX, right);
+            span.ySum += pdfY;
+            span.count++;
+            if (isBold) span.boldCount++;
+            span.lastChar = c;
+          },
+          onImageBlock() {
+            hasImages = true;
+          },
+        });
+        flushSpan();
+
+        pages.push({ pageNum: p + 1, pageWidth, pageHeight, rawItems, hasImages });
+      } finally {
+        if (st && typeof st.destroy === 'function') st.destroy();
+        if (page && typeof page.destroy === 'function') page.destroy();
+      }
     }
   } finally {
-    await doc.destroy();
+    if (doc && typeof doc.destroy === 'function') doc.destroy();
   }
+
   return pages;
 }
 
@@ -208,9 +385,6 @@ async function extractPdfPages(buffer) {
 // Filtering watermarks, margins, headers & footers
 // ---------------------------------------------------------------------------
 
-/**
- * Computes document-wide median body font size across non-rotated, non-margin items.
- */
 function computeBodyFontSize(pages) {
   const sizes = [];
   for (const pg of pages) {
@@ -225,7 +399,7 @@ function computeBodyFontSize(pages) {
 
 /**
  * Groups items into horizontal lines by y baseline (tolerance ±3pt), sorted top->bottom, left->right.
- * Preserves actual word spacing using x gaps.
+ * Preserves actual word spacing using x gaps and tracks line bold ratio & y baseline.
  */
 function buildLines(items, yTol = 3) {
   if (!items.length) return [];
@@ -258,9 +432,14 @@ function buildLines(items, yTol = 3) {
     let prevFont = 10;
     let minX = Infinity;
     let maxX = -Infinity;
+    let boldChars = 0;
+    let totalChars = 0;
     for (const it of ln.items) {
       minX = Math.min(minX, it.x);
       maxX = Math.max(maxX, it.x + it.width);
+      const len = it.str.trim().length;
+      totalChars += len;
+      if (it.isBold) boldChars += len;
       if (prevEnd !== null) {
         const gap = it.x - prevEnd;
         const spaceThresh = Math.max(1.2, Math.min(prevFont, it.fontSize) * 0.16);
@@ -276,16 +455,13 @@ function buildLines(items, yTol = 3) {
       y: ln.y,
       minX,
       maxX,
+      isBold: totalChars > 0 && boldChars / totalChars >= 0.65,
       text: text.replace(/[ \t]{2,}/g, ' ').trim(),
       items: ln.items,
     };
   });
 }
 
-/**
- * Filters rotated watermarks, abnormally large watermark/stamp fonts, and top/bottom margins.
- * Also inspects removed header items to harvest booklet hints ("A Grubu", "... - B") and course title.
- */
 function filterPageItems(page, bodyFontSize) {
   const maxBodyFont = Math.max(16, bodyFontSize * 1.55);
   const topCutoff = page.pageHeight - 55;
@@ -296,17 +472,13 @@ function filterPageItems(page, bodyFontSize) {
   const bodyItems = [];
 
   for (const it of page.rawItems) {
-    // 1. Discard rotated items (diagonal watermarks)
     if (it.rotated) continue;
 
-    // 2. Peek booklet hints before discarding top/bottom margins or huge booklet letters
     const hint = detectBookletCode(it.str);
     if (hint && !bookletHint) bookletHint = hint;
 
-    // 3. Discard top and bottom margins
     if (it.y > topCutoff || it.y < bottomCutoff) continue;
 
-    // 4. Discard abnormally large fonts (watermarks, giant "A" / "B" booklet stamps)
     if (it.fontSize > maxBodyFont) {
       if (!bookletHint && /^[A-D]$/.test(it.str.trim()) && it.x > page.pageWidth * 0.7 && it.y > page.pageHeight * 0.75) {
         bookletHint = it.str.trim();
@@ -317,7 +489,6 @@ function filterPageItems(page, bodyFontSize) {
     bodyItems.push(it);
   }
 
-  // Peek lines in the top band for booklet hint / title candidate
   const topBandLines = buildLines(
     bodyItems.filter((it) => it.y > page.pageHeight * 0.8),
     3
@@ -343,10 +514,6 @@ function filterPageItems(page, bodyFontSize) {
   return { bodyItems, bookletHint, titleCandidate };
 }
 
-/**
- * Finds text lines that repeat verbatim near the top (> 80% height) or bottom (< 15% height)
- * across 2+ pages (e.g. "2022 GÜZ DÖNEM SONU - A", course name headers).
- */
 function findRepeatingHeaderFooterTexts(pageDataList) {
   const counts = new Map();
   for (const pg of pageDataList) {
@@ -384,10 +551,6 @@ function parsePairs(text) {
   return map;
 }
 
-/**
- * Splits a line's items into individual whitespace-separated tokens with estimated x-center coordinates.
- * Works whether each table cell is a separate PDF text item OR multiple cells share one spaced item.
- */
 function lineToPositionedTokens(line) {
   const tokens = [];
   for (const it of line.items) {
@@ -413,12 +576,6 @@ function lineToPositionedTokens(line) {
   return tokens;
 }
 
-/**
- * Detects horizontal two-row answer key tables:
- *   Row N:   1  2  3  4  5  ... 20
- *   Row N+1: A  B  A  D  C  ...  B
- * Matches each answer letter to the nearest question number column by x-center coordinate.
- */
 function parseHorizontalAnswerTable(items) {
   const lines = buildLines(items, 3.5);
   const map = {};
@@ -431,7 +588,6 @@ function parseHorizontalAnswerTable(items) {
       .map((tk) => ({ n: parseInt(tk.text, 10), cx: tk.cx }))
       .filter((x) => x.n >= 1 && x.n <= 250);
 
-    // Must look like a sequential horizontal number header row (>= 3 numbers, mostly increasing)
     if (nums.length < 3 || nums.length < numTokens.length * 0.6) continue;
     let increasing = 0;
     for (let k = 1; k < nums.length; k++) {
@@ -439,7 +595,6 @@ function parseHorizontalAnswerTable(items) {
     }
     if (increasing < Math.max(2, Math.floor((nums.length - 1) * 0.7))) continue;
 
-    // Look at the next 1..2 rows beneath it within 48pt vertically for matching A-E letters
     let matchedRowIdx = -1;
     for (let j = i + 1; j < Math.min(lines.length, i + 3); j++) {
       const yDist = lines[i].y - lines[j].y;
@@ -450,7 +605,6 @@ function parseHorizontalAnswerTable(items) {
         .map((tk) => ({ letter: tk.text.toUpperCase(), cx: tk.cx }));
       if (letters.length < 3 || letters.length < ansTokens.length * 0.6) continue;
 
-      // Estimate column pitch from adjacent numbers so distant noise never misaligns
       const gaps = [];
       for (let k = 1; k < nums.length; k++) {
         const g = nums[k].cx - nums[k - 1].cx;
@@ -459,7 +613,6 @@ function parseHorizontalAnswerTable(items) {
       const colPitch = gaps.length ? median(gaps) : 24;
       const maxXDist = Math.max(14, colPitch * 0.65);
 
-      // Greedy closest-pair 1-to-1 matching by |letter.cx - num.cx|
       const pairs = [];
       for (let li = 0; li < letters.length; li++) {
         for (let ni = 0; ni < nums.length; ni++) {
@@ -491,15 +644,11 @@ function parseHorizontalAnswerTable(items) {
   return { map, count: tableCount };
 }
 
-/**
- * Checks if a page is predominantly an Answer Key page (e.g., AÖF page 4 / page 8).
- */
 function analyzeAnswerKeyPage(bodyItems) {
   const lines = buildLines(bodyItems, 3.5);
   const keyHeaderLine = lines.find((ln) => KEY_HEADER_RE.test(ln.text));
   const horiz = parseHorizontalAnswerTable(bodyItems);
 
-  // If the page has a horizontal answer table AND does NOT contain multiple-choice question options A) B) C)
   const optionLines = lines.filter((ln) => /^\s*(?:\([A-Ea-e]\)|[A-Ea-e][.)])(?:\s|$)/.test(ln.text)).length;
 
   if (horiz.count >= 3 && optionLines < 4) {
@@ -533,13 +682,9 @@ function analyzeAnswerKeyPage(bodyItems) {
 }
 
 // ---------------------------------------------------------------------------
-// Two-Column Detection & Column-First Reading Order
+// Two-Column Detection & Column-First Reading Order with Paragraph Gaps
 // ---------------------------------------------------------------------------
 
-/**
- * Analyzes x distribution of body text items to detect a two-column layout near the midpoint.
- * Returns { isTwoCol, splitX, leftItems, rightItems, fullWidthHeaderItems }.
- */
 function splitTwoColumns(items, pageWidth) {
   if (items.length < 10) {
     return { isTwoCol: false, splitX: null, leftItems: items, rightItems: [], fullWidthHeaderItems: [] };
@@ -549,13 +694,11 @@ function splitTwoColumns(items, pageWidth) {
   const hi = pageWidth * 0.57;
   const step = Math.max(1, pageWidth / 300);
 
-  // Ignore wide items (> 48% pageWidth) when searching for the gutter so a centered title never masks it
   const colItems = items.filter((it) => it.width < pageWidth * 0.48);
   if (colItems.length < 10) {
     return { isTwoCol: false, splitX: null, leftItems: items, rightItems: [], fullWidthHeaderItems: [] };
   }
 
-  // Evaluate crossing count at each x across [0.43*W, 0.57*W]
   const samples = [];
   let minCross = Infinity;
   for (let x = lo; x <= hi; x += step) {
@@ -567,13 +710,11 @@ function splitTwoColumns(items, pageWidth) {
     if (cross < minCross) minCross = cross;
   }
 
-  // Require a very clean gutter (almost zero narrow-item crossings)
   const maxAllowedCross = Math.max(1, Math.floor(colItems.length * 0.02));
   if (minCross > maxAllowedCross) {
     return { isTwoCol: false, splitX: null, leftItems: items, rightItems: [], fullWidthHeaderItems: [] };
   }
 
-  // Find the widest contiguous band achieving minCross (preferring closest to center on ties)
   let bestStart = null;
   let bestEnd = null;
   let curStart = null;
@@ -603,7 +744,6 @@ function splitTwoColumns(items, pageWidth) {
   const splitX = (bestStart + bestEnd) / 2;
   const gutterWidth = bestEnd - bestStart;
 
-  // Verify both sides have genuine content (note: last page of an exam may have only 1 question in right col!)
   const leftSide = [];
   const rightSide = [];
   const crossing = [];
@@ -621,7 +761,6 @@ function splitTwoColumns(items, pageWidth) {
     return { isTwoCol: false, splitX: null, leftItems: items, rightItems: [], fullWidthHeaderItems: [] };
   }
 
-  // Crossing items near the top are full-width headings (e.g. "İÇERİK YÖNETİM SİSTEMLERİ"); keep them separate
   const topY = Math.max(...items.map((it) => it.y));
   const fullWidthHeaderItems = [];
   for (const it of crossing) {
@@ -638,17 +777,41 @@ function splitTwoColumns(items, pageWidth) {
 }
 
 /**
- * Converts a non-answer-key page into ordered text lines (left column completely before right column),
- * stripping boilerplate and repeating header/footer lines.
- * Also handles an inline Answer Key section appearing at the bottom of a question page.
+ * Inserts empty-string paragraph breaks when vertical gap dy > medianLineStep * 1.35
+ * or when transitioning from non-bold items into a bold question prompt line.
  */
+function linesWithParagraphBreaks(lines) {
+  if (!lines.length) return [];
+  const dys = [];
+  for (let i = 1; i < lines.length; i++) {
+    const dy = lines[i - 1].y - lines[i].y;
+    if (dy > 5 && dy < 24) dys.push(dy);
+  }
+  const medDy = dys.length ? median(dys) : 13;
+  const gapThresh = medDy * 1.35;
+
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i];
+    if (i > 0) {
+      const prev = lines[i - 1];
+      const dy = prev.y - cur.y;
+      const boldTransition = !prev.isBold && cur.isBold && !ITEM_START_RE.test(cur.text);
+      if (dy > gapThresh || boldTransition) {
+        out.push('');
+      }
+    }
+    out.push(cur.text);
+  }
+  return out;
+}
+
 function reconstructQuestionPage(page, repeatingHeaders) {
   const cleanLineList = (lines) =>
     lines
       .filter((ln) => ln.text && !isBoilerplateLine(ln.text) && !repeatingHeaders.has(ln.text))
       .filter((ln) => !/^\s*[A-D]\s*$/.test(ln.text));
 
-  // Check if an Answer Key header appears partway down this page
   const fullLines = buildLines(page.bodyItems, 3);
   const inlineKeyLine = fullLines.find((ln) => KEY_LINE_RE.test(ln.text));
   let questionItems = page.bodyItems;
@@ -675,15 +838,15 @@ function reconstructQuestionPage(page, repeatingHeaders) {
   const col = splitTwoColumns(questionItems, page.pageWidth);
   let orderedLines;
   if (col.isTwoCol) {
-    const leftLines = cleanLineList(buildLines(col.leftItems, 3));
-    const rightLines = cleanLineList(buildLines(col.rightItems, 3));
-    orderedLines = [...leftLines, ...rightLines];
+    const leftLines = linesWithParagraphBreaks(cleanLineList(buildLines(col.leftItems, 3)));
+    const rightLines = linesWithParagraphBreaks(cleanLineList(buildLines(col.rightItems, 3)));
+    orderedLines = [...leftLines, '', ...rightLines];
   } else {
-    orderedLines = cleanLineList(buildLines(questionItems, 3));
+    orderedLines = linesWithParagraphBreaks(cleanLineList(buildLines(questionItems, 3)));
   }
 
   return {
-    lines: orderedLines.map((l) => l.text),
+    lines: orderedLines,
     isTwoCol: col.isTwoCol,
     inlineKey,
     inlineKeyFound,
@@ -692,13 +855,9 @@ function reconstructQuestionPage(page, repeatingHeaders) {
 }
 
 // ---------------------------------------------------------------------------
-// Question & Option Block Parsing
+// Question & Option Block Parsing (with multi-line stem preservation)
 // ---------------------------------------------------------------------------
 
-/**
- * Splits body lines into numbered question blocks: { number, block, hasPageImages }.
- * Handles: "1. ...", "1) ...", "1- ...", "Soru 1: ...", "Q1. ...".
- */
 const Q_START_RE = /^\s*(?:(?:q|soru|question)\s*)?(\d{1,3})\s*(?:[.):]|-(?=\s*\S{2,}))(?!\d)\s*(.*)$/i;
 
 function splitQuestionsFromLines(taggedLines) {
@@ -713,7 +872,6 @@ function splitQuestionsFromLines(taggedLines) {
 
   if (!cands.length) return [];
 
-  // Select longest sequential chain starting at 1 (or first candidate if 1 is absent)
   const hasOne = cands.some((c) => c.num === 1);
   let accepted = [];
   let expected = hasOne ? 1 : cands[0].num;
@@ -737,9 +895,7 @@ function splitQuestionsFromLines(taggedLines) {
   });
 }
 
-// Line-start option marker: accepts empty text after A) (e.g. image/icon options!)
 const OPT_LINE_RE = /^(\s*(?:\(([A-Ea-e])\)|([A-Ea-e])\)|([A-Ea-e])\.(?=\s|$))\s*)(.*)$/;
-// Inline option marker on the same line: requires text after A)
 const OPT_INLINE_RE = /(^|\s)(?:\(([A-Ea-e])\)|([A-Ea-e])[.)])\s+(?=\S)/gm;
 
 function findBestOptionChain(markers) {
@@ -759,6 +915,48 @@ function findBestOptionChain(markers) {
   return best;
 }
 
+/**
+ * Cleans stem text while preserving real line breaks for itemized lists (I., II., III., IV.,
+ * numbered sub-items, bullets) and real paragraph gaps (empty lines / bold prompt transitions).
+ */
+function cleanStemPreservingStructure(rawStem) {
+  const lines = String(rawStem || '').split('\n');
+  const out = [];
+  let curPara = '';
+
+  const flush = () => {
+    if (curPara.trim()) out.push(curPara.replace(/[ \t]{2,}/g, ' ').trim());
+    curPara = '';
+  };
+
+  for (const raw of lines) {
+    const ln = raw.replace(/[ \t]+/g, ' ').trim();
+    if (!ln) {
+      flush();
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      continue;
+    }
+    if (ITEM_START_RE.test(ln)) {
+      flush();
+      curPara = ln;
+      continue;
+    }
+    if (PROMPT_TRANSITION_RE.test(ln)) {
+      flush();
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      curPara = ln;
+      continue;
+    }
+    curPara = curPara ? `${curPara} ${ln}` : ln;
+  }
+  flush();
+
+  while (out.length && out[0] === '') out.shift();
+  while (out.length && out[out.length - 1] === '') out.pop();
+
+  return formatQuestionStem(out.join('\n'));
+}
+
 function parseBlock(raw, hasPageImages = false) {
   let text = String(raw || '').replace(/[ \t]+/g, ' ');
   let correct = null;
@@ -770,9 +968,9 @@ function parseBlock(raw, hasPageImages = false) {
     }
   );
 
-  const clean = (s) => s.replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  const cleanInline = (s) => s.replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
 
-  // Pass 1: Look for line-start option markers (handles empty-text image options cleanly!)
+  // Pass 1: Line-start option markers
   const lines = text.split('\n');
   const lineMarkers = [];
   let offset = 0;
@@ -788,7 +986,7 @@ function parseBlock(raw, hasPageImages = false) {
 
   let best = findBestOptionChain(lineMarkers);
 
-  // Pass 2: If fewer than 2 line-start options found, look for inline options (e.g. "A) foo B) bar C) baz")
+  // Pass 2: Inline options on the same line
   if (best.length < 2) {
     const inlineMarkers = [];
     const re = new RegExp(OPT_INLINE_RE.source, 'gm');
@@ -802,26 +1000,28 @@ function parseBlock(raw, hasPageImages = false) {
   }
 
   if (best.length < 2) {
-    const stem = clean(text);
+    const stem = cleanStemPreservingStructure(text);
     const hasImage = hasPageImages && IMAGE_CUE_RE.test(stem);
-    return { text: stem, options: [], correct, hasImage };
+    const possibleOcrError = isGarbledText(stem);
+    return { text: stem, options: [], correct, hasImage, possibleOcrError };
   }
 
-  const stem = clean(text.slice(0, best[0].start));
+  const stem = cleanStemPreservingStructure(text.slice(0, best[0].start));
   const options = best.map((mk, k) => ({
     key: mk.letter,
-    text: clean(text.slice(mk.end, k + 1 < best.length ? best[k + 1].start : text.length)),
+    text: cleanInline(text.slice(mk.end, k + 1 < best.length ? best[k + 1].start : text.length)),
     explanation: '',
   }));
 
   const hasEmptyOption = options.some((o) => !o.text);
   const hasImage = hasEmptyOption || (hasPageImages && IMAGE_CUE_RE.test(stem));
+  const possibleOcrError = isGarbledText(stem) || options.some((o) => isGarbledText(o.text));
 
-  return { text: stem, options, correct, hasImage };
+  return { text: stem, options, correct, hasImage, possibleOcrError };
 }
 
 // ---------------------------------------------------------------------------
-// Classic text-only API (kept exported & compatible for unit tests / fallback)
+// Classic text-only API
 // ---------------------------------------------------------------------------
 
 function extractAnswerKey(text) {
@@ -895,6 +1095,7 @@ function buildQuestionsFromTaggedLines(taggedLines, keyMap, hasKeyFlag) {
       hint: '',
       explanation: '',
       hasImage: !!p.hasImage,
+      possibleOcrError: !!p.possibleOcrError,
     };
   });
 
@@ -902,11 +1103,13 @@ function buildQuestionsFromTaggedLines(taggedLines, keyMap, hasKeyFlag) {
   const noOpts = questions.filter((q) => q.options.length < 2).length;
   const noKey = questions.filter((q) => !q.correct).length;
   const imgCount = questions.filter((q) => q.hasImage).length;
+  const ocrCount = questions.filter((q) => q.possibleOcrError).length;
   if (!questions.length) warnings.push('no_questions');
   if (noOpts) warnings.push({ code: 'no_options', n: noOpts });
   if (questions.length && !hasKeyFlag && noKey) warnings.push({ code: 'no_key', n: noKey });
   else if (noKey) warnings.push({ code: 'missing_correct', n: noKey });
   if (imgCount) warnings.push({ code: 'has_images', n: imgCount });
+  if (ocrCount) warnings.push({ code: 'ocr_error', n: ocrCount });
 
   return { questions, warnings, hasKey: hasKeyFlag || Object.keys(keyMap).length > 0 };
 }
@@ -942,26 +1145,17 @@ function maxQuestionNumberOnLines(lines) {
   return max;
 }
 
-/**
- * Full structured PDF parser.
- * Takes pre-extracted coordinate pages (also callable directly in tests without a PDF file!)
- * and returns { title, booklets: [{ label, code, questions, warnings, hasKey }], questions, warnings, hasKey }.
- */
 function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
   const bodyFontSize = computeBodyFontSize(rawPages);
 
-  // Filter watermarks & margins on every page
   const filteredPages = rawPages.map((pg) => {
     const f = filterPageItems(pg, bodyFontSize);
     return { ...pg, ...f };
   });
 
   const repeatingHeaders = findRepeatingHeaderFooterTexts(filteredPages);
-
-  // Pick a clean title from page 1 if available
   const detectedTitle = filteredPages.find((p) => p.titleCandidate)?.titleCandidate || '';
 
-  // Partition pages into booklets (handles A/B Grubu separated by answer key OR by Q1 reset)
   const groups = [];
   const trailingKeys = [];
   let current = null;
@@ -983,7 +1177,6 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
         Object.assign(current.key, ak.key);
         current.hasKey = true;
         if (keyCode && !current.code) current.code = keyCode;
-        // Completing an answer key finishes this booklet; next question page starts a new booklet
         current = null;
       } else {
         trailingKeys.push({ code: keyCode, key: ak.key });
@@ -996,7 +1189,6 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
     const maxQ = maxQuestionNumberOnLines(qPage.lines);
     const pageCode = pg.bookletHint || null;
 
-    // Detect reset back to Q1 (or explicit booklet letter switch with Q1) -> start a new booklet
     const isReset =
       current &&
       current.highestQ >= 3 &&
@@ -1019,7 +1211,6 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
     }
   }
 
-  // Attach any trailing answer keys (e.g., when both Booklet A & Booklet B keys sit at the very end)
   for (const tk of trailingKeys) {
     let target =
       (tk.code && groups.find((g) => g.code === tk.code && !g.hasKey)) ||
@@ -1031,7 +1222,6 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
     }
   }
 
-  // Build questions for each booklet
   const allSampleText = groups
     .flatMap((g) => g.taggedLines.slice(0, 15).map((l) => l.text))
     .join(' ');
@@ -1088,9 +1278,9 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
   };
 }
 
-/** Main entry point for local offline PDF parsing from a Buffer. */
-async function parsePdfDocument(buffer, fileName = 'Test') {
-  const rawPages = await extractPdfPages(buffer);
+/** Main entry point for local offline PDF parsing from a Buffer (powered by MuPDF WASM). */
+async function parsePdfDocument(buffer, fileName = 'Test', opts = {}) {
+  const rawPages = await extractPdfPages(buffer, opts);
   const totalChars = rawPages.reduce(
     (sum, pg) => sum + pg.rawItems.reduce((s, it) => s + it.str.trim().length, 0),
     0
@@ -1103,9 +1293,9 @@ async function parsePdfDocument(buffer, fileName = 'Test') {
   return { empty: false, ...result };
 }
 
-/** Legacy helper kept for scripts/diagnostics: returns reconstructed text across pages. */
-async function parsePdfBuffer(buffer) {
-  const rawPages = await extractPdfPages(buffer);
+/** Reconstructs clean reading-order text across pages (powered by MuPDF WASM). */
+async function parsePdfBuffer(buffer, opts = {}) {
+  const rawPages = await extractPdfPages(buffer, opts);
   const bodyFontSize = computeBodyFontSize(rawPages);
   const filteredPages = rawPages.map((pg) => ({ ...pg, ...filterPageItems(pg, bodyFontSize) }));
   const repeating = findRepeatingHeaderFooterTexts(filteredPages);
@@ -1133,4 +1323,7 @@ module.exports = {
   parseHorizontalAnswerTable,
   splitTwoColumns,
   buildLines,
+  formatQuestionStem,
+  isGarbledText,
+  loadMupdf,
 };

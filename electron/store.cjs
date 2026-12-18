@@ -14,12 +14,12 @@ const DEFAULT_AI_MODELS = () => ({
   gemini: 'gemini-2.5-flash',
   openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
   groq: 'llama-3.3-70b-versatile',
-  openai: 'gpt-4o-mini',
+  openai: 'gpt-4.1-mini',
   ollama: '',
 });
 
 const DEFAULT_DB = () => ({
-  version: 2,
+  version: 3,
   folders: [],
   tests: [],
   settings: {
@@ -30,6 +30,11 @@ const DEFAULT_DB = () => ({
     aiModels: DEFAULT_AI_MODELS(),
     ollamaBaseUrl: 'http://localhost:11434',
     parseMode: 'local',
+    maxScore: 100,
+    penaltyRule: 4,
+    viewMode: 'cards',
+    sortBy: 'name',
+    sortDir: 'asc',
     sidebarCollapsed: false,
   },
 });
@@ -83,7 +88,17 @@ async function load() {
     delete settings.apiKeysEnc;
     delete settings.aiModel;
 
-    return { ...base, ...raw, version: 2, settings };
+    // Seamless v3 migration: normalize nested folder fields (parentId, color, createdAt)
+    const rawFolders = Array.isArray(raw.folders) ? raw.folders : [];
+    const folderIds = new Set(rawFolders.map((f) => f.id));
+    const folders = rawFolders.map((f) => ({
+      ...f,
+      parentId: f.parentId && f.parentId !== f.id && folderIds.has(f.parentId) ? f.parentId : null,
+      color: typeof f.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(f.color) ? f.color : '#4285F4',
+      createdAt: f.createdAt || new Date().toISOString(),
+    }));
+
+    return { ...base, ...raw, version: 3, folders, settings };
   } catch {
     return DEFAULT_DB();
   }

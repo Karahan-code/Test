@@ -13,6 +13,8 @@ const {
   parseHorizontalAnswerTable,
   splitTwoColumns,
   buildLines,
+  formatQuestionStem,
+  isGarbledText,
 } = require('../electron/parser.cjs');
 
 // ---------------------------------------------------------------------------
@@ -369,7 +371,32 @@ for (const bk of resAof.booklets) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Real PDF binary test (samples/sample-test.pdf) via pdfjs-dist + CMap/standard fonts
+// 3. Itemized stem formatting + Garbled CID-shift option detector
+// ---------------------------------------------------------------------------
+assert.strictEqual(isGarbledText('TJRUQFYJX'), true, 'CID-shifted Templates');
+assert.strictEqual(isGarbledText('KF^SFP PTI'), true, 'CID-shifted Kaynak kod');
+assert.strictEqual(isGarbledText('X^XYJR'), true, 'CID-shifted with caret');
+assert.strictEqual(isGarbledText('KFXPQ'), true, 'length 5 zero-vowel all-caps');
+assert.strictEqual(isGarbledText('Templates'), false, 'normal word');
+assert.strictEqual(isGarbledText('Kaynak kod'), false, 'normal Turkish');
+assert.strictEqual(isGarbledText('HTTPS'), false, 'whitelisted acronym HTTPS');
+assert.strictEqual(isGarbledText('I, II ve III'), false, 'Roman numerals');
+
+const flatItemized =
+  "I. Drupal'da kullanıcı tanımlı içerik türleri oluşturmayı sağlar. II. Mevcut içerik türlerini genişletmek mümkündür. III. Yeni türler oluşturmak mümkündür. IV. Varsayılan kurulumla gelir. Drupal İçerik Yapılandırma Aracı ile ilgili yukarıda verilenlerden hangileri doğrudur?";
+const formattedStem = formatQuestionStem(flatItemized);
+assert.strictEqual(
+  formattedStem,
+  "I. Drupal'da kullanıcı tanımlı içerik türleri oluşturmayı sağlar.\nII. Mevcut içerik türlerini genişletmek mümkündür.\nIII. Yeni türler oluşturmak mümkündür.\nIV. Varsayılan kurulumla gelir.\n\nDrupal İçerik Yapılandırma Aracı ile ilgili yukarıda verilenlerden hangileri doğrudur?",
+  'itemized Roman stem formatted line-by-line with prompt gap'
+);
+
+const flatSetup =
+  'Öğrenme nesnelerinin bir araya getirilerek daha büyük içeriklere dönüştürülmesine ------- adı verilir. Yukarıdaki cümlede boş bırakılan yeri aşağıdakilerden hangisi doğru şekilde tamamlar?';
+assert.ok(formatQuestionStem(flatSetup).includes('\n\nYukarıdaki cümlede'), 'setup + prompt gap');
+
+// ---------------------------------------------------------------------------
+// 4. Real PDF binary tests via MuPDF WASM
 // ---------------------------------------------------------------------------
 (async () => {
   const samplePdfPath = path.join(__dirname, '..', 'samples', 'sample-test.pdf');
@@ -382,7 +409,7 @@ for (const bk of resAof.booklets) {
     assert.deepStrictEqual(pdfRes.questions.map((q) => q.correct), ['B', 'C', 'B', 'D', 'B', 'C']);
     assert.strictEqual(pdfRes.questions[0].text, "Türkiye'nin başkenti neresidir?");
   }
-  console.log('ALL PARSER TESTS PASSED: classic, AÖF 2-col + watermark + horizontal table + A/B booklets + image flags + real PDF');
+  console.log('ALL PARSER TESTS PASSED: MuPDF, classic, AÖF 2-col + watermark + horizontal table + A/B booklets + itemized stems + OCR detector');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

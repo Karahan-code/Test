@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../i18n';
 import { PROVIDERS, getProviderMeta } from '../aiProviders';
-import { Btn, TopControls } from '../components/ui';
+import { Btn, ConfirmModal, TopControls } from '../components/ui';
 import { ModelSelector } from '../components/ModelSelector';
-import { IconMoon, IconSun, IconEye, IconFolderOpen } from '../components/Icons';
+import { IconMoon, IconSun, IconEye, IconFolderOpen, IconTrash } from '../components/Icons';
 
 function Section({ title, children, desc }) {
   const { c } = useApp();
@@ -45,6 +45,15 @@ export function SettingsPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [liveModels, setLiveModels] = useState({});
   const [dataPath, setDataPath] = useState('');
+  const [appVersion, setAppVersion] = useState('1.3.0');
+  const [confirmClearKeys, setConfirmClearKeys] = useState(false);
+
+  const hasAnySavedKey = Object.values(settings.apiKeys || {}).some((k) => !!(k || '').trim());
+
+  const maxScore = Number(settings.maxScore) > 0 ? Number(settings.maxScore) : 100;
+  const penaltyRule = Number(settings.penaltyRule) >= 0 ? Number(settings.penaltyRule) : 4;
+  const isPresetPenalty = penaltyRule === 4 || penaltyRule === 3 || penaltyRule === 0;
+  const [customPenaltyMode, setCustomPenaltyMode] = useState(!isPresetPenalty);
 
   const providerId = settings.aiProvider || 'gemini';
   const meta = getProviderMeta(providerId);
@@ -58,6 +67,7 @@ export function SettingsPanel() {
 
   useEffect(() => {
     api.getDataPath?.().then((p) => p && setDataPath(p));
+    api.getAppVersion?.().then((v) => v && setAppVersion(v));
   }, [api]);
 
   const refreshModels = useCallback(
@@ -256,6 +266,11 @@ export function SettingsPanel() {
           <Btn kind="outline" onClick={testConnection} disabled={!aiEnabled || testing}>
             {testing ? t('loading') : isOllama ? t('testConnection') : t('testKey')}
           </Btn>
+          {hasAnySavedKey && (
+            <Btn kind="ghost" onClick={() => setConfirmClearKeys(true)} className={c.dangerText}>
+              <IconTrash size={14} /> {t('clearAllKeys')}
+            </Btn>
+          )}
           {status && <span className={`text-sm ${status.ok ? c.correctText : c.wrongText}`}>{status.msg}</span>}
         </div>
 
@@ -269,6 +284,89 @@ export function SettingsPanel() {
               { id: 'ai', label: t('aiMode') },
             ]}
           />
+        </div>
+      </Section>
+
+      <Section title={t('about')} desc={t('aboutDesc')}>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div>
+            <label className={`mb-1.5 block text-xs font-medium ${c.sub}`}>{t('maxScoreLabel')}</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min="1"
+                max="10000"
+                value={maxScore}
+                onChange={(e) => {
+                  const v = Math.max(1, Math.min(10000, Number(e.target.value) || 100));
+                  actions.setSettings({ maxScore: v });
+                }}
+                className={`w-28 rounded-xl border px-3.5 py-2 text-sm font-semibold tabular-nums outline-none ${c.input}`}
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[100, 120, 500].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => actions.setSettings({ maxScore: preset })}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                      maxScore === preset ? c.primaryBtn : c.outlineBtn
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className={`mb-1.5 block text-xs font-medium ${c.sub}`}>{t('penaltyRuleLabel')}</label>
+            <select
+              value={customPenaltyMode ? 'custom' : String(penaltyRule)}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === 'custom') {
+                  setCustomPenaltyMode(true);
+                  if (penaltyRule === 0) actions.setSettings({ penaltyRule: 5 });
+                } else {
+                  setCustomPenaltyMode(false);
+                  actions.setSettings({ penaltyRule: Number(v) });
+                }
+              }}
+              className={inputCls}
+            >
+              <option value="4">{t('penalty4')}</option>
+              <option value="3">{t('penalty3')}</option>
+              <option value="0">{t('penalty0')}</option>
+              <option value="custom">{t('penaltyCustom')}</option>
+            </select>
+
+            {customPenaltyMode && (
+              <div className="mt-2.5 flex items-center gap-2.5">
+                <label className={`text-xs ${c.sub}`}>{t('penaltyCustomN')}:</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="50"
+                  step="0.5"
+                  value={penaltyRule || 4}
+                  onChange={(e) => {
+                    const n = Math.max(0.5, Math.min(50, Number(e.target.value) || 4));
+                    actions.setSettings({ penaltyRule: n });
+                  }}
+                  className={`w-24 rounded-xl border px-3 py-1.5 text-sm font-semibold tabular-nums outline-none ${c.input}`}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className={`rounded-xl border px-3.5 py-2.5 text-xs ${c.border} ${c.bg} ${c.sub}`}>
+          <b className={c.text}>{t('formulaPreview')}: </b>
+          {penaltyRule > 0
+            ? t('formulaNotePenalty', { n: penaltyRule, max: maxScore })
+            : t('formulaNoteNoPenalty', { max: maxScore })}
         </div>
       </Section>
 
@@ -287,7 +385,28 @@ export function SettingsPanel() {
         </Section>
       )}
 
-      <Section title={t('about')} desc={t('aboutDesc')} />
+      <Section title={t('appVersionLabel')}>
+        <div className="flex items-center justify-between text-sm">
+          <span className={c.sub}>{t('appName')}</span>
+          <span className={`rounded-full border px-3 py-0.5 text-xs font-semibold ${c.badgePdf}`}>
+            {t('versionText', { v: appVersion })}
+          </span>
+        </div>
+      </Section>
+
+      {confirmClearKeys && (
+        <ConfirmModal
+          title={t('clearAllKeys')}
+          message={t('clearAllKeysConfirm')}
+          confirmLabel={t('clearAllKeys')}
+          onClose={() => setConfirmClearKeys(false)}
+          onConfirm={() => {
+            actions.clearAllApiKeys();
+            setStatus(null);
+            toast(t('keysCleared'));
+          }}
+        />
+      )}
     </div>
   );
 }

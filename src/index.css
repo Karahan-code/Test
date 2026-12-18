@@ -83,3 +83,23 @@ textarea,
 .spin {
   animation: spin 0.9s linear infinite;
 }
+
+/* Shimmer for non-blocking background PDF Ghost/Skeleton cards (explicit HEX only) */
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.theme-dark .shimmer-bar {
+  background: linear-gradient(90deg, #26282c 25%, #34373d 50%, #26282c 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+.theme-light .shimmer-bar {
+  background: linear-gradient(90deg, #e8eaed 25%, #f1f3f4 50%, #e8eaed 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}

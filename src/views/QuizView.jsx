@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, ConfirmModal, Menu, Modal, TopControls } from '../components/ui';
 import { QuestionEditor } from '../components/QuestionEditor';
+import { QuestionStem } from '../components/QuestionStem';
 import { SettingsPanel } from './SettingsView';
 import { enrichWithAI } from '../ai';
 import { cleanQuestion, computeScore, formatDuration, isQuestionValid, uid } from '../utils';
@@ -19,8 +20,8 @@ import {
   IconX,
 } from '../components/Icons';
 
-export function QuizView({ session, onFinish, onExit }) {
-  const { c, t, aiEnabled, aiConfig, api, actions, toast } = useApp();
+export function QuizView({ session, onFinish, onExit, onRequestEnrich }) {
+  const { db, c, t, aiEnabled, aiConfig, scoring, api, actions, toast } = useApp();
   const { mode, kind, limitSec, testId } = session;
   const study = mode === 'study';
 
@@ -37,6 +38,24 @@ export function QuizView({ session, onFinish, onExit }) {
   const finished = useRef(false);
   const hintRef = useRef(null);
   const explainRef = useRef(null);
+
+  // Sync hints & per-option explanations live if background AI enrichment finishes while solving
+  const liveTest = db.tests.find((x) => x.id === testId);
+  useEffect(() => {
+    if (!liveTest) return;
+    const byId = new Map(liveTest.questions.map((x) => [x.id, x]));
+    setQuestions((prev) =>
+      prev.map((pq) => {
+        const latest = byId.get(pq.id);
+        if (!latest) return pq;
+        const same =
+          pq.hint === latest.hint &&
+          pq.explanation === latest.explanation &&
+          pq.options.every((o, i) => o.explanation === latest.options[i]?.explanation);
+        return same ? pq : { ...pq, hint: latest.hint, explanation: latest.explanation, options: latest.options };
+      })
+    );
+  }, [liveTest]);
 
   const q = questions[index];
   const total = questions.length;
@@ -62,7 +81,7 @@ export function QuizView({ session, onFinish, onExit }) {
   const doFinish = () => {
     if (finished.current) return;
     finished.current = true;
-    const r = computeScore(questions, answers);
+    const r = computeScore(questions, answers, scoring);
     const attempt = {
       id: uid(),
       date: new Date().toISOString(),
@@ -74,6 +93,8 @@ export function QuizView({ session, onFinish, onExit }) {
       total: r.total,
       net: r.net,
       score: r.score,
+      maxScore: r.maxScore,
+      penaltyRule: r.penaltyRule,
       durationSec: Math.round((Date.now() - startedAt.current) / 1000),
       answers: Object.fromEntries(questions.map((qq) => [qq.id, answers[qq.id] || null])),
     };
@@ -116,8 +137,9 @@ export function QuizView({ session, onFinish, onExit }) {
       if (r.questions[0] !== q) persistQuestion({ ...r.questions[0], flagged: q.flagged });
     } catch (err) {
       toast(t('aiFailed', { msg: String(err.message || err).slice(0, 120) }));
+    } finally {
+      setBusy(null);
     }
-    setBusy(null);
   };
 
   const toggleHint = () => {
@@ -239,6 +261,11 @@ export function QuizView({ session, onFinish, onExit }) {
               }
               items={[
                 {
+                  label: t('generateAiMenu'),
+                  icon: <IconSparkles size={15} />,
+                  onClick: () => liveTest && onRequestEnrich?.(liveTest),
+                },
+                {
                   label: t('editQuestion'),
                   icon: <IconPencil size={15} />,
                   onClick: () => {
@@ -266,10 +293,11 @@ export function QuizView({ session, onFinish, onExit }) {
       {/* question + options */}
       <div className="flex-1 overflow-y-auto px-8 pb-6 pt-8">
         <div className="selectable mx-auto max-w-3xl">
-          <h2 className={`mb-6 text-[22px] font-bold leading-snug ${c.text}`}>
-            {q.flagged && <IconFlag size={18} className={`mr-2 inline ${c.dangerText}`} />}
-            {q.text}
-          </h2>
+          <QuestionStem
+            text={q.text}
+            flagged={q.flagged}
+            flagIcon={<IconFlag size={18} className={`mr-2 inline ${c.dangerText}`} />}
+          />
 
           <div className="space-y-3">
             {q.options.map((o) => {

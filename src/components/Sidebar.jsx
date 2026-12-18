@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../i18n';
-import { Menu, PromptModal, ConfirmModal } from './ui';
+import { useImportQueue } from '../importQueue';
+import { Menu } from './ui';
 import {
   IconChevron,
   IconDots,
@@ -9,52 +10,113 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconHome,
-  IconPencil,
-  IconPlus,
   IconSearch,
   IconSettings,
-  IconTrash,
   IconUpload,
   IconX,
 } from './Icons';
 import { testMenuItems } from './testMenu';
+import { folderMenuItems } from './folderMenu';
+import { canMoveFolder, countSubtreeTests, DEFAULT_FOLDER_COLOR, getFolderAncestors } from '../utils';
 
-export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettings, onTestAction, view }) {
+export function Sidebar({
+  scope,
+  setScope,
+  search,
+  setSearch,
+  onImport,
+  onSettings,
+  onTestAction,
+  onFolderAction,
+  onOpenJobs,
+  view,
+}) {
   const { db, c, t, actions, settings } = useApp();
+  const { runningCount, readyCount, enrichCount } = useImportQueue();
   const collapsed = settings.sidebarCollapsed;
-  const [openFolder, setOpenFolder] = useState(null); // accordion: only one id at a time
+
+  // Single-open sibling accordion per parent level: { [parentKey]: openId | null }
+  const [openByParent, setOpenByParent] = useState({});
   const [dragOver, setDragOver] = useState(null);
-  const [modal, setModal] = useState(null);
+
+  // Sync accordion path whenever user navigates into a folder from Dashboard / Breadcrumb
+  useEffect(() => {
+    if (scope.type === 'folder' && scope.id) {
+      const chain = getFolderAncestors(db.folders, scope.id);
+      if (chain.length) {
+        setOpenByParent((prev) => {
+          const next = { ...prev };
+          for (const f of chain) {
+            next[f.parentId || 'root'] = f.id;
+          }
+          return next;
+        });
+      }
+    }
+  }, [scope.type, scope.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const q = search.trim().toLowerCase();
   const results = useMemo(
     () => (q ? db.tests.filter((x) => x.name.toLowerCase().includes(q)) : []),
     [db.tests, q]
   );
-  const testsIn = (folderId) => db.tests.filter((x) => (x.folderId || null) === folderId);
-  const unfiled = testsIn(null);
 
-  const onDrop = (e, folderId) => {
+  const childrenOf = (parentId) =>
+    db.folders
+      .filter((f) => (f.parentId || null) === parentId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const testsDirectlyIn = (folderId) =>
+    db.tests
+      .filter((x) => (x.folderId || null) === folderId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const unfiled = testsDirectlyIn(null);
+  const rootFolders = childrenOf(null);
+
+  const onDropOnFolder = (e, targetFolderId) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragOver(null);
-    const id = e.dataTransfer.getData('text/test-id');
-    if (id) actions.moveTest(id, folderId);
+    const testId = e.dataTransfer.getData('text/test-id');
+    if (testId) {
+      actions.moveTest(testId, targetFolderId);
+      return;
+    }
+    const folderId = e.dataTransfer.getData('text/folder-id');
+    if (folderId && canMoveFolder(db.folders, folderId, targetFolderId)) {
+      actions.moveFolder(folderId, targetFolderId);
+    }
   };
-  const dnd = (key, folderId) => ({
+
+  const dndHandlers = (key, targetFolderId) => ({
     onDragOver: (e) => {
-      if (e.dataTransfer.types.includes('text/test-id')) {
+      const types = e.dataTransfer.types;
+      if (types.includes('text/test-id') || types.includes('text/folder-id')) {
         e.preventDefault();
         setDragOver(key);
       }
     },
     onDragLeave: () => setDragOver((d) => (d === key ? null : d)),
-    onDrop: (e) => onDrop(e, folderId),
+    onDrop: (e) => onDropOnFolder(e, targetFolderId),
   });
 
-  const toggleFolder = (id) => {
-    // accordion: opening one automatically closes all others
-    setOpenFolder((cur) => (cur === id ? null : id));
-    setScope({ type: 'folder', id });
+  const toggleFolder = (folder) => {
+    const pKey = folder.parentId || 'root';
+    // Expanding a folder automatically collapses any open sibling at the same parent level
+    setOpenByParent((prev) => ({
+      ...prev,
+      [pKey]: prev[pKey] === folder.id ? null : folder.id,
+    }));
+    setScope({ type: 'folder', id: folder.id });
+  };
+
+  const toggleUnfiled = () => {
+    setOpenByParent((prev) => ({
+      ...prev,
+      root: prev.root === 'unfiled' ? null : 'unfiled',
+    }));
+    setScope({ type: 'unfiled' });
   };
 
   const testRow = (test, showFolder) => (
@@ -67,10 +129,9 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
       }}
       className={`group flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-3 pr-1.5 text-sm ${c.sideHover} ${c.text}`}
       onClick={() => onTestAction('start', test)}
-      onDoubleClick={() => onTestAction('start', test)}
       title={test.name}
     >
-      <IconFile size={15} className={c.sub} />
+      <IconFile size={14} className={`flex-none ${c.sub}`} />
       <span className="min-w-0 flex-1 truncate">
         {test.name}
         {showFolder && test.folderId && (
@@ -82,7 +143,7 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
       <Menu
         trigger={
           <span className={`rounded-md p-1 opacity-0 group-hover:opacity-100 ${c.ghostBtn}`}>
-            <IconDots size={16} />
+            <IconDots size={15} />
           </span>
         }
         items={testMenuItems(test, t, onTestAction)}
@@ -90,16 +151,103 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
     </div>
   );
 
+  const renderFolderBranch = (folder, depth = 0) => {
+    const pKey = folder.parentId || 'root';
+    const isOpen = openByParent[pKey] === folder.id;
+    const isSelected = view === 'dashboard' && scope.type === 'folder' && scope.id === folder.id;
+    const subFolders = childrenOf(folder.id);
+    const directTests = testsDirectlyIn(folder.id);
+    const totalCount = countSubtreeTests(db.folders, db.tests, folder.id);
+    const color = folder.color || DEFAULT_FOLDER_COLOR;
+
+    return (
+      <div key={folder.id}>
+        <div
+          draggable
+          onDragStart={(e) => {
+            e.stopPropagation();
+            e.dataTransfer.setData('text/folder-id', folder.id);
+            e.dataTransfer.effectAllowed = 'move';
+          }}
+          {...dndHandlers(folder.id, folder.id)}
+          onClick={() => toggleFolder(folder)}
+          style={{ paddingLeft: `${8 + depth * 14}px` }}
+          className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1.5 pr-1.5 text-sm font-medium ${
+            dragOver === folder.id
+              ? `${c.sideActive} ring-1 ${c.primaryRing}`
+              : isSelected
+                ? c.sideActive
+                : c.sideHover
+          } ${c.text}`}
+        >
+          <IconChevron size={13} className={`flex-none ${c.sub} transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+          <span style={{ color }} className="flex flex-none items-center">
+            {isOpen ? <IconFolderOpen size={16} /> : <IconFolder size={16} />}
+          </span>
+          <span className="min-w-0 flex-1 truncate" title={folder.name}>
+            {folder.name}
+          </span>
+          <span className={`text-xs font-normal ${c.sub}`}>{totalCount}</span>
+          <Menu
+            trigger={
+              <span className={`rounded-md p-1 opacity-0 group-hover:opacity-100 ${c.ghostBtn}`}>
+                <IconDots size={15} />
+              </span>
+            }
+            items={folderMenuItems(folder, t, onFolderAction)}
+          />
+        </div>
+
+        {isOpen && (
+          <div className="space-y-0.5 pb-1 pt-0.5">
+            {subFolders.map((child) => renderFolderBranch(child, depth + 1))}
+            <div style={{ paddingLeft: `${12 + depth * 14}px` }} className="space-y-0.5">
+              {directTests.map((x) => testRow(x, false))}
+              {subFolders.length === 0 && directTests.length === 0 && (
+                <p className={`px-3 py-1.5 text-xs ${c.sub}`}>{t('noTestsInFolder')}</p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const activeBgJobs = runningCount + enrichCount;
+
   if (collapsed) {
     return (
       <aside className={`flex w-14 flex-none flex-col items-center gap-2 border-r py-3 ${c.sidebar} ${c.border}`}>
-        <RailBtn title={t('allTests')} active={view === 'dashboard'} onClick={() => setScope({ type: 'all' })}>
+        <RailBtn title={t('allTests')} active={view === 'dashboard' && scope.type === 'all'} onClick={() => setScope({ type: 'all' })}>
           <IconHome size={18} />
         </RailBtn>
         <RailBtn title={t('importPdf')} onClick={onImport}>
           <IconUpload size={18} />
         </RailBtn>
         <div className="flex-1" />
+        {(activeBgJobs > 0 || readyCount > 0) && (
+          <RailBtn
+            title={
+              runningCount > 0
+                ? t('importRunningPill', { n: runningCount })
+                : enrichCount > 0
+                  ? t('aiRunningPill', { n: enrichCount })
+                  : t('importReadyPill', { n: readyCount })
+            }
+            onClick={onOpenJobs}
+          >
+            <span className="relative flex items-center justify-center">
+              <IconUpload size={17} className={activeBgJobs > 0 ? c.primaryText : c.correctText} />
+              <span
+                className={`absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-[#FFFFFF] ${
+                  activeBgJobs > 0 ? c.primaryBg : c.correctBg
+                }`}
+              >
+                {activeBgJobs > 0 ? activeBgJobs : readyCount}
+              </span>
+            </span>
+          </RailBtn>
+        )}
         <RailBtn title={t('settings')} active={view === 'settings'} onClick={onSettings}>
           <IconSettings size={18} />
         </RailBtn>
@@ -144,12 +292,17 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
         ) : (
           <>
             <button
+              {...dndHandlers('root', null)}
               onClick={() => setScope({ type: 'all' })}
               className={`mt-1 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
-                view === 'dashboard' && scope.type === 'all' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
+                dragOver === 'root'
+                  ? `${c.sideActive} ring-1 ${c.primaryRing}`
+                  : view === 'dashboard' && scope.type === 'all'
+                    ? `${c.sideActive} ${c.primaryText}`
+                    : `${c.sideHover} ${c.text}`
               }`}
             >
-              <IconHome size={16} /> {t('allTests')}
+              <IconHome size={16} /> {t('home')}
               <span className={`ml-auto text-xs font-normal ${c.sub}`}>{db.tests.length}</span>
             </button>
 
@@ -157,63 +310,21 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
               <span className={`text-[11px] font-semibold uppercase tracking-wider ${c.sub}`}>{t('folders')}</span>
               <button
                 title={t('newFolder')}
-                onClick={() => setModal({ type: 'newFolder' })}
+                onClick={() => onFolderAction('newFolder', null)}
                 className={`rounded-md p-1 ${c.ghostBtn}`}
               >
                 <IconFolderPlus size={16} />
               </button>
             </div>
 
-            {db.folders.map((f) => {
-              const isOpen = openFolder === f.id;
-              const list = testsIn(f.id);
-              return (
-                <div key={f.id}>
-                  <div
-                    {...dnd(f.id, f.id)}
-                    onClick={() => toggleFolder(f.id)}
-                    className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium ${
-                      dragOver === f.id
-                        ? `${c.sideActive} ring-1 ${c.primaryRing}`
-                        : view === 'dashboard' && scope.type === 'folder' && scope.id === f.id
-                          ? c.sideActive
-                          : c.sideHover
-                    } ${c.text}`}
-                  >
-                    <IconChevron size={14} className={`${c.sub} transition-transform ${isOpen ? 'rotate-90' : ''}`} />
-                    {isOpen ? <IconFolderOpen size={16} className={c.primaryText} /> : <IconFolder size={16} className={c.sub} />}
-                    <span className="min-w-0 flex-1 truncate">{f.name}</span>
-                    <span className={`text-xs font-normal ${c.sub}`}>{list.length}</span>
-                    <Menu
-                      trigger={
-                        <span className={`rounded-md p-1 opacity-0 group-hover:opacity-100 ${c.ghostBtn}`}>
-                          <IconDots size={16} />
-                        </span>
-                      }
-                      items={[
-                        { label: t('renameFolder'), icon: <IconPencil size={15} />, onClick: () => setModal({ type: 'renameFolder', folder: f }) },
-                        { divider: true },
-                        { label: t('deleteFolder'), icon: <IconTrash size={15} />, danger: true, onClick: () => setModal({ type: 'deleteFolder', folder: f }) },
-                      ]}
-                    />
-                  </div>
-                  {isOpen && (
-                    <div className="ml-3 space-y-0.5 border-l pl-1 pt-0.5 pb-1" style={{ borderColor: 'transparent' }}>
-                      {list.length === 0 && <p className={`px-3 py-2 text-xs ${c.sub}`}>{t('noTestsInFolder')}</p>}
-                      {list.map((x) => testRow(x))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            <div className="space-y-0.5">
+              {rootFolders.map((f) => renderFolderBranch(f, 0))}
+            </div>
 
             <div
-              {...dnd('unfiled', null)}
-              onClick={() => {
-                setOpenFolder((cur) => (cur === 'unfiled' ? null : 'unfiled'));
-                setScope({ type: 'unfiled' });
-              }}
-              className={`mt-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium ${
+              {...dndHandlers('unfiled', null)}
+              onClick={toggleUnfiled}
+              className={`mt-1.5 flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium ${
                 dragOver === 'unfiled'
                   ? `${c.sideActive} ring-1 ${c.primaryRing}`
                   : view === 'dashboard' && scope.type === 'unfiled'
@@ -221,22 +332,43 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
                     : c.sideHover
               } ${c.text}`}
             >
-              <IconChevron size={14} className={`${c.sub} transition-transform ${openFolder === 'unfiled' ? 'rotate-90' : ''}`} />
-              <IconFolder size={16} className={c.sub} />
+              <IconChevron size={13} className={`flex-none ${c.sub} transition-transform ${openByParent.root === 'unfiled' ? 'rotate-90' : ''}`} />
+              <IconFolder size={16} className={`flex-none ${c.sub}`} />
               <span className="min-w-0 flex-1 truncate">{t('unfiled')}</span>
               <span className={`text-xs font-normal ${c.sub}`}>{unfiled.length}</span>
             </div>
-            {openFolder === 'unfiled' && (
+            {openByParent.root === 'unfiled' && (
               <div className="ml-3 space-y-0.5 pt-0.5">
-                {unfiled.length === 0 && <p className={`px-3 py-2 text-xs ${c.sub}`}>{t('noTestsInFolder')}</p>}
-                {unfiled.map((x) => testRow(x))}
+                {unfiled.length === 0 && <p className={`px-3 py-1.5 text-xs ${c.sub}`}>{t('noTestsInFolder')}</p>}
+                {unfiled.map((x) => testRow(x, false))}
               </div>
             )}
           </>
         )}
       </nav>
 
-      <div className={`border-t p-3 ${c.border}`}>
+      <div className={`space-y-2 border-t p-3 ${c.border}`}>
+        {(activeBgJobs > 0 || readyCount > 0) && (
+          <button
+            onClick={onOpenJobs}
+            className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+              activeBgJobs > 0 ? `${c.hintBox} ${c.hintText}` : `${c.correctBox} ${c.correctText}`
+            }`}
+          >
+            {activeBgJobs > 0 ? (
+              <span className={`h-3.5 w-3.5 flex-none rounded-full border-2 spin ${c.border} ${c.spinnerTop}`} />
+            ) : (
+              <span className={`h-2 w-2 flex-none rounded-full ${c.correctBg}`} />
+            )}
+            <span className="min-w-0 flex-1 truncate text-left">
+              {runningCount > 0
+                ? t('importRunningPill', { n: runningCount })
+                : enrichCount > 0
+                  ? t('aiRunningPill', { n: enrichCount })
+                  : t('importReadyPill', { n: readyCount })}
+            </span>
+          </button>
+        )}
         <button
           onClick={onSettings}
           className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
@@ -246,42 +378,6 @@ export function Sidebar({ scope, setScope, search, setSearch, onImport, onSettin
           <IconSettings size={16} /> {t('settings')}
         </button>
       </div>
-
-      {modal?.type === 'newFolder' && (
-        <PromptModal
-          title={t('newFolder')}
-          label={t('folderName')}
-          confirmLabel={t('create')}
-          onClose={() => setModal(null)}
-          onSubmit={(name) => {
-            const id = actions.addFolder(name);
-            setOpenFolder(id);
-            setScope({ type: 'folder', id });
-          }}
-        />
-      )}
-      {modal?.type === 'renameFolder' && (
-        <PromptModal
-          title={t('renameFolder')}
-          label={t('folderName')}
-          initial={modal.folder.name}
-          onClose={() => setModal(null)}
-          onSubmit={(name) => actions.renameFolder(modal.folder.id, name)}
-        />
-      )}
-      {modal?.type === 'deleteFolder' && (
-        <ConfirmModal
-          title={t('deleteFolder')}
-          message={t('deleteFolderMsg', { name: modal.folder.name })}
-          confirmLabel={t('delete')}
-          onClose={() => setModal(null)}
-          onConfirm={() => {
-            actions.deleteFolder(modal.folder.id);
-            if (openFolder === modal.folder.id) setOpenFolder(null);
-            if (scope.type === 'folder' && scope.id === modal.folder.id) setScope({ type: 'all' });
-          }}
-        />
-      )}
     </aside>
   );
 }

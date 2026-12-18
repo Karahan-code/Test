@@ -103,6 +103,46 @@ export const IconImage = make(
   </>
 );
 export const IconChevronDown = make(<path d="m6 9 6 6 6-6" />);
+export const IconPalette = make(
+  <>
+    <circle cx="13.5" cy="6.5" r=".8" fill="currentColor" />
+    <circle cx="17.5" cy="10.5" r=".8" fill="currentColor" />
+    <circle cx="8.5" cy="7.5" r=".8" fill="currentColor" />
+    <circle cx="6.5" cy="12.5" r=".8" fill="currentColor" />
+    <path d="M12 2a10 10 0 1 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2a1.8 1.8 0 0 1 1.3-3h2.1A5.3 5.3 0 0 0 22 10.7C22 5.9 17.5 2 12 2z" />
+  </>
+);
+export const IconGridLarge = make(
+  <>
+    <rect x="3" y="3" width="8" height="8" rx="1.5" />
+    <rect x="13" y="3" width="8" height="8" rx="1.5" />
+    <rect x="3" y="13" width="8" height="8" rx="1.5" />
+    <rect x="13" y="13" width="8" height="8" rx="1.5" />
+  </>
+);
+export const IconTiles = make(
+  <>
+    <rect x="3" y="4" width="18" height="6.5" rx="1.5" />
+    <rect x="3" y="13.5" width="18" height="6.5" rx="1.5" />
+    <path d="M8 4v6.5M8 13.5V20" />
+  </>
+);
+export const IconList = make(
+  <>
+    <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+  </>
+);
+export const IconTable = make(
+  <>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M3 9h18M3 14h18M9 9v11" />
+  </>
+);
+export const IconSort = make(
+  <>
+    <path d="M3 7h12M3 12h8M3 17h4M17 5v14M14 16l3 3 3-3" />
+  </>
+);
 
 export function AppLogo({ size = 24 }) {
   return <img src="./icon.svg" width={size} height={size} alt="" draggable="false" />;

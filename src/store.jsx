@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppContext, makeT } from './i18n';
 import { themes } from './theme';
-import { uid } from './utils';
+import { canMoveFolder, DEFAULT_FOLDER_COLOR, getDescendantFolderIds, LETTERS, uid } from './utils';
 
 const api = typeof window !== 'undefined' ? window.api : undefined;
 
 const fallbackDb = () => ({
-  version: 2,
+  version: 3,
   folders: [],
   tests: [],
   settings: {
@@ -18,11 +18,16 @@ const fallbackDb = () => ({
       gemini: 'gemini-2.5-flash',
       openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
       groq: 'llama-3.3-70b-versatile',
-      openai: 'gpt-4o-mini',
+      openai: 'gpt-4.1-mini',
       ollama: '',
     },
     ollamaBaseUrl: 'http://localhost:11434',
     parseMode: 'local',
+    maxScore: 100,
+    penaltyRule: 4,
+    viewMode: 'cards',
+    sortBy: 'name',
+    sortDir: 'asc',
     sidebarCollapsed: false,
   },
 });
@@ -50,11 +55,15 @@ const bridge = api || {
   },
   saveDb: async (db) => localStorage.setItem('test-db', JSON.stringify(db)),
   getDataPath: async () => 'localStorage (browser preview)',
+  getAppVersion: async () => '1.3.0',
   openDataFolder: async () => {},
   openExternal: async (url) => window.open(url, '_blank', 'noopener'),
   setWindowTheme: async () => {},
   parsePdf: async () => ({ ok: false, error: 'parse_failed', detail: 'Electron required' }),
+  cancelPdfJob: async () => ({ ok: false }),
+  onPdfProgress: () => () => {},
   aiEnrich: async () => ({ ok: false, error: 'Electron required' }),
+  onAiProgress: () => () => {},
   aiTest: async () => ({ ok: false, error: 'Electron required' }),
   aiListModels: async () => ({ ok: false, error: 'Electron required' }),
 };
@@ -98,10 +107,10 @@ export function AppProvider({ children }) {
     bridge.setWindowTheme(themeName);
   }, [db !== null, themeName, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toast = useCallback((msg) => {
-    setToastMsg(msg);
+  const toast = useCallback((msg, opts = null) => {
+    setToastMsg(opts ? { msg, ...opts } : { msg });
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToastMsg(null), 3200);
+    toastTimer.current = setTimeout(() => setToastMsg(null), opts?.actionLabel ? 5500 : 3200);
   }, []);
 
   const mutate = useCallback((fn) => setDb((prev) => fn(structuredClone(prev))), []);
@@ -125,10 +134,21 @@ export function AppProvider({ children }) {
           d.settings.aiModels[provider] = value;
           return d;
         }),
-      addFolder: (name) => {
+      clearAllApiKeys: () =>
+        mutate((d) => {
+          d.settings.apiKeys = { gemini: '', openrouter: '', groq: '', openai: '' };
+          return d;
+        }),
+      addFolder: (name, opts = {}) => {
         const id = uid();
         mutate((d) => {
-          d.folders.push({ id, name: name.trim() });
+          d.folders.push({
+            id,
+            name: name.trim(),
+            parentId: opts.parentId || null,
+            color: opts.color || DEFAULT_FOLDER_COLOR,
+            createdAt: new Date().toISOString(),
+          });
           return d;
         });
         return id;
@@ -139,12 +159,37 @@ export function AppProvider({ children }) {
           if (f) f.name = name.trim();
           return d;
         }),
-      deleteFolder: (id) =>
+      setFolderColor: (id, color) =>
         mutate((d) => {
-          d.folders = d.folders.filter((f) => f.id !== id);
-          d.tests.forEach((x) => {
-            if (x.folderId === id) x.folderId = null;
-          });
+          const f = d.folders.find((x) => x.id === id);
+          if (f) f.color = color || DEFAULT_FOLDER_COLOR;
+          return d;
+        }),
+      moveFolder: (id, targetParentId) =>
+        mutate((d) => {
+          const dest = targetParentId || null;
+          if (!canMoveFolder(d.folders, id, dest)) return d;
+          const f = d.folders.find((x) => x.id === id);
+          if (f) f.parentId = dest;
+          return d;
+        }),
+      deleteFolder: (id, mode = 'move_up') =>
+        mutate((d) => {
+          const target = d.folders.find((f) => f.id === id);
+          if (!target) return d;
+          if (mode === 'delete_all') {
+            const doomed = getDescendantFolderIds(d.folders, id);
+            d.folders = d.folders.filter((f) => !doomed.has(f.id));
+            d.tests = d.tests.filter((x) => !x.folderId || !doomed.has(x.folderId));
+          } else {
+            const up = target.parentId || null;
+            d.folders = d.folders
+              .filter((f) => f.id !== id)
+              .map((f) => (f.parentId === id ? { ...f, parentId: up } : f));
+            d.tests.forEach((x) => {
+              if (x.folderId === id) x.folderId = up;
+            });
+          }
           return d;
         }),
       addTest: ({ name, folderId, questions }) => {
@@ -185,6 +230,29 @@ export function AppProvider({ children }) {
           if (x) x.questions = x.questions.map((old) => (old.id === q.id ? q : old));
           return d;
         }),
+      mergeEnrichedQuestions: (testId, items, { overwrite = false } = {}) =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x) return d;
+          const byId = new Map((items || []).map((it) => [String(it.id), it]));
+          x.questions = x.questions.map((q) => {
+            const it = byId.get(String(q.id));
+            if (!it) return q;
+            const n = { ...q, options: q.options.map((o) => ({ ...o })) };
+            if ((overwrite || !n.hint) && it.hint) n.hint = it.hint;
+            if ((overwrite || !n.explanation) && it.explanation) n.explanation = it.explanation;
+            if (!n.correct && it.correct && LETTERS.includes(it.correct) && n.options.some((o) => o.key === it.correct)) {
+              n.correct = it.correct;
+            }
+            n.options.forEach((o) => {
+              if ((overwrite || !o.explanation) && it.options?.[o.key]) {
+                o.explanation = String(it.options[o.key]);
+              }
+            });
+            return n;
+          });
+          return d;
+        }),
       addAttempt: (testId, attempt) =>
         mutate((d) => {
           const x = d.tests.find((tt) => tt.id === testId);
@@ -205,6 +273,10 @@ export function AppProvider({ children }) {
       }
     : null;
   const aiEnabled = !!aiConfig && (aiConfig.provider === 'ollama' ? !!aiConfig.baseUrl : !!aiConfig.apiKey);
+  const scoring = {
+    maxScore: Number(settings?.maxScore) > 0 ? Number(settings.maxScore) : 100,
+    penaltyRule: Number(settings?.penaltyRule) >= 0 ? Number(settings.penaltyRule) : 4,
+  };
 
   if (!db) {
     return (
@@ -223,6 +295,7 @@ export function AppProvider({ children }) {
     actions,
     aiConfig,
     aiEnabled,
+    scoring,
     api: bridge,
     setLang: (l) => actions.setSettings({ lang: l }),
     setTheme: (th) => actions.setSettings({ theme: th }),
@@ -235,7 +308,22 @@ export function AppProvider({ children }) {
       {children}
       {toastMsg && (
         <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[100] flex justify-center px-4">
-          <div className={`rounded-full px-5 py-2.5 text-sm font-medium shadow-xl ${c.toast}`}>{toastMsg}</div>
+          <div className={`pointer-events-auto flex items-center gap-3 rounded-full px-5 py-2.5 text-sm font-medium shadow-xl ${c.toast}`}>
+            <span>{toastMsg.msg}</span>
+            {toastMsg.actionLabel && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toastMsg.onAction;
+                  setToastMsg(null);
+                  fn?.();
+                }}
+                className="rounded-full bg-[#4285F4] px-3 py-1 text-xs font-semibold text-[#FFFFFF] hover:bg-[#5A95F5]"
+              >
+                {toastMsg.actionLabel}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </AppContext.Provider>

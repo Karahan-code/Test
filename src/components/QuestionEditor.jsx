@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useApp } from '../i18n';
-import { LETTERS, blankQuestion } from '../utils';
+import { LETTERS, blankQuestion, formatStemForDisplay } from '../utils';
 import { enrichWithAI } from '../ai';
 import { Btn } from './ui';
 import { IconPlus, IconSparkles, IconTrash, IconCheck, IconFlag, IconImage } from './Icons';
@@ -53,6 +53,11 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
               <IconImage size={12} /> {t('containsImage')}
             </span>
           )}
+          {q.possibleOcrError && (
+            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${c.warnBox}`}>
+              ⚠ {t('possibleOcrError')}
+            </span>
+          )}
           {q.flagged && <IconFlag size={14} className={c.dangerText} />}
         </div>
         {onDelete && (
@@ -65,10 +70,14 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
       <div className="space-y-3">
         <Field label={t('questionText')}>
           <textarea
-            rows={2}
+            rows={Math.min(8, Math.max(2, (q.text || '').split('\n').length + 1))}
             value={q.text}
             onChange={(e) => set({ text: e.target.value })}
-            className={`${inputCls} resize-y`}
+            onBlur={() => {
+              const formatted = formatStemForDisplay(q.text);
+              if (formatted !== q.text) set({ text: formatted });
+            }}
+            className={`${inputCls} resize-y leading-relaxed`}
           />
         </Field>
 
@@ -149,17 +158,28 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
 export function QuestionsEditor({ questions, setQuestions }) {
   const { c, t, aiEnabled, aiConfig, api, toast } = useApp();
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(null);
 
   const runAI = async () => {
     setBusy(true);
+    setProgress({ done: 0, total: questions.length });
     try {
-      const r = await enrichWithAI({ api, ai: aiConfig, questions });
+      const r = await enrichWithAI({
+        api,
+        ai: aiConfig,
+        questions,
+        onProgress: (info) => {
+          if (info && typeof info.done === 'number') setProgress({ done: info.done, total: info.total });
+        },
+      });
       setQuestions(r.questions);
       toast(t('aiEnrichDone', { n: r.filled }) + (r.guessed ? ' ' + t('aiGuessed') : ''));
     } catch (err) {
-      toast(t('aiFailed', { msg: String(err.message || err).slice(0, 120) }));
+      toast(t('aiFailed', { msg: String(err.message || err).slice(0, 160) }));
+    } finally {
+      setBusy(false);
+      setProgress(null);
     }
-    setBusy(false);
   };
 
   return (
@@ -167,7 +187,11 @@ export function QuestionsEditor({ questions, setQuestions }) {
       {aiEnabled && (
         <Btn kind="outline" onClick={runAI} disabled={busy || !questions.length}>
           <IconSparkles size={16} className={busy ? 'spin' : ''} />
-          {busy ? t('aiEnriching') : t('aiEnrich')}
+          {busy
+            ? progress?.total
+              ? t('aiEnrichProgress', { done: progress.done, total: progress.total })
+              : t('aiEnriching')
+            : t('aiEnrich')}
         </Btn>
       )}
       {questions.map((q, i) => (

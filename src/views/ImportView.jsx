@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../i18n';
+import { useImportQueue } from '../importQueue';
 import { Btn, TopControls } from '../components/ui';
 import { QuestionsEditor } from '../components/QuestionEditor';
 import { IconUpload, IconSparkles, IconArrowLeft, IconRefresh } from '../components/Icons';
-import { cleanQuestion, isQuestionValid, uid } from '../utils';
+import { cleanQuestion, getFolderAncestors, isQuestionValid, uid } from '../utils';
 
 function hydrateQuestions(list) {
   return (list || []).map((q) => ({
@@ -18,25 +19,53 @@ function hydrateQuestions(list) {
     hint: q.hint || '',
     explanation: q.explanation || '',
     hasImage: !!q.hasImage,
+    possibleOcrError: !!q.possibleOcrError,
   }));
 }
 
-export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goSettings }) {
-  const { db, c, t, api, aiConfig, aiEnabled, settings, actions, toast } = useApp();
-  const [phase, setPhase] = useState(initialFile ? 'parsing' : 'idle');
-  const [mode, setMode] = useState(settings.parseMode === 'ai' && aiEnabled ? 'ai' : 'local');
+export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQueued, goSettings }) {
+  const { db, c, t, aiEnabled, settings, actions, toast } = useApp();
+  const { enqueueFile, removeJob } = useImportQueue();
+  const [phase, setPhase] = useState(reviewJob?.result ? 'preview' : 'idle');
+  const [mode, setMode] = useState(reviewJob?.mode || (settings.parseMode === 'ai' && aiEnabled ? 'ai' : 'local'));
   const [error, setError] = useState('');
   const [baseTitle, setBaseTitle] = useState('');
   const [name, setName] = useState('');
   const [nameEdited, setNameEdited] = useState(false);
-  const [folderId, setFolderId] = useState(defaultFolderId || '');
+  const [folderId, setFolderId] = useState(reviewJob?.folderId || defaultFolderId || '');
   const [booklets, setBooklets] = useState([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const [notice, setNotice] = useState('');
   const [hover, setHover] = useState(false);
   const fileRef = useRef(null);
-  const lastFile = useRef(null);
-  const started = useRef(false);
+
+  // Hydrate preview directly from a completed background job (instant, non-blocking)
+  useEffect(() => {
+    if (!reviewJob?.result) return;
+    const res = reviewJob.result;
+    const rawBooklets =
+      Array.isArray(res.booklets) && res.booklets.length
+        ? res.booklets
+        : [{ label: '', questions: res.questions || [], warnings: res.warnings || [], hasKey: !!res.hasKey }];
+
+    const hydrated = rawBooklets.map((b) => ({
+      label: b.label || '',
+      code: b.code || null,
+      questions: hydrateQuestions(b.questions),
+      warnings: b.warnings || [],
+      hasKey: !!b.hasKey,
+    }));
+
+    const title = res.title || (reviewJob.fileName || 'Test').replace(/\.pdf$/i, '') || 'Test';
+    setBaseTitle(title);
+    setBooklets(hydrated);
+    setActiveIdx(0);
+    setNameEdited(false);
+    setName(hydrated.length > 1 && hydrated[0].label ? `${title} - ${hydrated[0].label}` : title);
+    setFolderId(reviewJob.folderId || defaultFolderId || '');
+    setNotice(res.aiError ? t('aiFallback', { msg: String(res.aiError).slice(0, 180) }) : '');
+    setPhase('preview');
+  }, [reviewJob]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeBooklet = booklets[activeIdx] || { label: '', questions: [], warnings: [], hasKey: false };
   const questions = activeBooklet.questions || [];
@@ -48,64 +77,20 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
     );
   };
 
-  const run = async (file, m) => {
-    lastFile.current = file;
-    setPhase('parsing');
-    setError('');
-    setNotice('');
-    try {
-      const data = await file.arrayBuffer();
-      const res = await api.parsePdf({ data, fileName: file.name, mode: m, ai: m === 'ai' ? aiConfig : null });
-      if (!res.ok) {
-        setError(res.error === 'empty_pdf' ? t('errEmptyPdf') : `${t('errParse')} ${res.detail || ''}`);
-        setPhase('idle');
-        return;
+  // Enqueue chosen PDF(s) into the non-blocking background queue and return to Dashboard immediately!
+  const pickFiles = (fileList) => {
+    const arr = Array.from(fileList || []);
+    if (!arr.length) return;
+    let queued = 0;
+    for (const file of arr) {
+      if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+        setError(t('onlyPdf'));
+        continue;
       }
-
-      const rawBooklets =
-        Array.isArray(res.booklets) && res.booklets.length
-          ? res.booklets
-          : [{ label: '', questions: res.questions || [], warnings: res.warnings || [], hasKey: !!res.hasKey }];
-
-      const hydrated = rawBooklets.map((b) => ({
-        label: b.label || '',
-        code: b.code || null,
-        questions: hydrateQuestions(b.questions),
-        warnings: b.warnings || [],
-        hasKey: !!b.hasKey,
-      }));
-
-      const title = res.title || file.name.replace(/\.pdf$/i, '') || 'Test';
-      setBaseTitle(title);
-      setBooklets(hydrated);
-      setActiveIdx(0);
-      setNameEdited(false);
-      setName(hydrated.length > 1 && hydrated[0].label ? `${title} - ${hydrated[0].label}` : title);
-
-      if (res.aiError) setNotice(t('aiFallback', { msg: String(res.aiError).slice(0, 140) }));
-      setPhase('preview');
-    } catch (err) {
-      setError(`${t('errParse')} ${err.message || ''}`);
-      setPhase('idle');
+      enqueueFile(file, { folderId: folderId || null, mode });
+      queued++;
     }
-  };
-
-  useEffect(() => {
-    if (initialFile && !started.current) {
-      started.current = true;
-      run(initialFile, mode);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const pick = (file) => {
-    if (!file) return;
-    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
-      setError(t('onlyPdf'));
-      return;
-    }
-    setName('');
-    setNameEdited(false);
-    run(file, mode);
+    if (queued > 0 && onQueued) onQueued(folderId || null);
   };
 
   const selectBooklet = (idx) => {
@@ -121,6 +106,7 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
     if (w.code === 'no_key') return t('warnNoKey', { n: w.n });
     if (w.code === 'missing_correct') return t('warnMissingCorrect', { n: w.n });
     if (w.code === 'has_images') return t('warnHasImages', { n: w.n });
+    if (w.code === 'ocr_error') return t('warnOcrError', { n: w.n });
     return '';
   };
 
@@ -131,6 +117,7 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
       return;
     }
     const id = actions.addTest({ name: name || 'Test', folderId: folderId || null, questions: cleaned });
+    if (reviewJob?.id) removeJob(reviewJob.id);
     onDone(id, folderId || null);
   };
 
@@ -152,7 +139,16 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
       toast(t('needAtLeast'));
       return;
     }
+    if (reviewJob?.id) removeJob(reviewJob.id);
     onDone(lastId, folderId || null);
+  };
+
+  const reparseWithAi = () => {
+    if (!reviewJob?.file) return;
+    const f = reviewJob.file;
+    if (reviewJob.id) removeJob(reviewJob.id);
+    enqueueFile(f, { folderId: folderId || null, mode: 'ai' });
+    if (onQueued) onQueued(folderId || null);
   };
 
   const header = (
@@ -166,18 +162,6 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
       <TopControls />
     </header>
   );
-
-  if (phase === 'parsing') {
-    return (
-      <div className="flex h-full flex-col">
-        {header}
-        <div className="flex flex-1 flex-col items-center justify-center gap-4">
-          <div className={`h-10 w-10 rounded-full border-4 spin ${c.border} ${c.spinnerTop}`} />
-          <p className={`text-sm ${c.sub}`}>{mode === 'ai' ? t('parsingAi') : t('parsing')}</p>
-        </div>
-      </div>
-    );
-  }
 
   if (phase === 'idle') {
     return (
@@ -221,7 +205,7 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
               e.preventDefault();
               e.stopPropagation();
               setHover(false);
-              pick(e.dataTransfer.files?.[0]);
+              pickFiles(e.dataTransfer.files);
             }}
             className={`flex cursor-pointer flex-col items-center gap-3 rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-colors ${
               hover ? c.dropActive : `${c.border} ${c.card} ${c.cardHover}`
@@ -235,10 +219,11 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
             <input
               ref={fileRef}
               type="file"
+              multiple
               accept="application/pdf,.pdf"
               className="hidden"
               onChange={(e) => {
-                pick(e.target.files?.[0]);
+                pickFiles(e.target.files);
                 e.target.value = '';
               }}
             />
@@ -249,7 +234,7 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
     );
   }
 
-  // preview
+  // Preview & Manual Editor
   const parsedWarnings = warnings.map(warnText).filter(Boolean);
   return (
     <div className="flex h-full flex-col">
@@ -300,11 +285,19 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none ${c.input}`}
               >
                 <option value="">{t('noFolder')}</option>
-                {db.folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
+                {db.folders
+                  .map((f) => ({
+                    id: f.id,
+                    path: getFolderAncestors(db.folders, f.id)
+                      .map((a) => a.name)
+                      .join(' › '),
+                  }))
+                  .sort((a, b) => a.path.localeCompare(b.path))
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.path}
+                    </option>
+                  ))}
               </select>
             </div>
           </div>
@@ -315,14 +308,8 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
             </div>
           ))}
 
-          {aiEnabled && lastFile.current && mode !== 'ai' && (
-            <Btn
-              kind="outline"
-              onClick={() => {
-                setMode('ai');
-                run(lastFile.current, 'ai');
-              }}
-            >
+          {aiEnabled && reviewJob?.file && reviewJob.result?.mode !== 'ai' && (
+            <Btn kind="outline" onClick={reparseWithAi}>
               <IconRefresh size={15} /> {t('reparseWithAi')}
             </Btn>
           )}
@@ -331,7 +318,13 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
         </div>
       </div>
       <div className={`flex flex-wrap justify-end gap-3 border-t px-8 py-4 ${c.border} ${c.bg}`}>
-        <Btn kind="outline" onClick={onCancel}>
+        <Btn
+          kind="outline"
+          onClick={() => {
+            if (reviewJob?.id) removeJob(reviewJob.id);
+            onCancel();
+          }}
+        >
           {t('discard')}
         </Btn>
         {booklets.length > 1 && (

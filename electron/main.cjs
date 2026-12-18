@@ -15,6 +15,12 @@ const OVERLAY = {
 };
 
 let win = null;
+const activeJobs = new Map();
+
+// Keep development data & API keys isolated from packaged Setup / Portable userData (%APPDATA%/Test)
+if (!app.isPackaged) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'Test-Dev'));
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -69,7 +75,6 @@ function createWindow() {
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  // Dropping a file onto the window must never navigate away from the app
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith('file://') && !(DEV_URL && url.startsWith(DEV_URL))) e.preventDefault();
   });
@@ -99,10 +104,37 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+/**
+ * Loads the persisted decrypted API key & model for the active provider so pdf:parse,
+ * ai:enrich, ai:listModels, and ai:test ALWAYS read from the exact same source of truth.
+ */
+async function resolveAiConfig(overrideAi) {
+  const db = await store.load();
+  const s = db.settings || {};
+  const provider = (overrideAi?.provider || s.aiProvider || 'gemini').trim();
+  const storedKey = (s.apiKeys?.[provider] || '').trim();
+  const storedModel = (s.aiModels?.[provider] || '').trim();
+  const storedBase = (s.ollamaBaseUrl || 'http://localhost:11434').trim();
+
+  return {
+    provider,
+    apiKey: (overrideAi?.apiKey || '').trim() || storedKey,
+    model: (overrideAi?.model || '').trim() || storedModel,
+    baseUrl: (overrideAi?.baseUrl || '').trim() || storedBase,
+  };
+}
+
+function sendEvent(channel, payload) {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(channel, payload);
+  }
+}
+
 // ---------------------------------------------------------------- IPC
 ipcMain.handle('db:load', () => store.load());
 ipcMain.handle('db:save', (_e, db) => store.save(db));
 ipcMain.handle('db:path', () => store.filePath());
+ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('db:openFolder', async () => {
   const p = store.filePath();
   if (fs.existsSync(p)) shell.showItemInFolder(p);
@@ -127,31 +159,58 @@ ipcMain.handle('win:theme', (_e, theme) => {
   }
 });
 
-ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
+ipcMain.handle('pdf:cancel', (_e, jobId) => {
+  const ctrl = activeJobs.get(jobId);
+  if (ctrl) {
+    ctrl.abort(new Error('Cancelled'));
+    activeJobs.delete(jobId);
+    return { ok: true };
+  }
+  return { ok: false };
+});
+
+ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai, jobId, includeEnrich }) => {
+  const ctrl = new AbortController();
+  if (jobId) activeJobs.set(jobId, ctrl);
+
+  const emitProgress = (info) => {
+    if (jobId) sendEvent('pdf:progress', { jobId, ...info });
+  };
+
   try {
     const buffer = Buffer.from(data);
     const fallbackTitle = String(fileName || 'Test').replace(/\.pdf$/i, '');
-    const aiReady = ai && (ai.provider === 'ollama' ? !!(ai.baseUrl || '').trim() : !!(ai.apiKey || '').trim());
+    const resolvedAi = await resolveAiConfig(ai);
+    const aiReady = resolvedAi.provider === 'ollama' ? !!resolvedAi.baseUrl : !!resolvedAi.apiKey;
 
     let cachedLocal = null;
     const getLocal = async () => {
-      if (!cachedLocal) cachedLocal = await parsePdfDocument(buffer, fileName);
+      if (!cachedLocal) {
+        cachedLocal = await parsePdfDocument(buffer, fileName, {
+          signal: ctrl.signal,
+          onProgress: emitProgress,
+        });
+      }
       return cachedLocal;
     };
 
-    // Smart AI mode: PDF-capable models get the raw PDF multimodal; text-only models get clean local text.
     if (mode === 'ai' && aiReady) {
       try {
-        const res = await parsePdfWithAI(ai, {
+        emitProgress({ stage: 'ai_extract', current: 0, total: 1 });
+        const res = await parsePdfWithAI(resolvedAi, {
           buffer,
           fileName,
+          signal: ctrl.signal,
+          onProgress: emitProgress,
+          includeEnrich: !!includeEnrich,
           renderPagesToPng: renderPdfPagesToPngs,
           extractLocal: async () => {
             const localResult = await getLocal();
-            const cleanText = await parsePdfBuffer(buffer);
+            const cleanText = await parsePdfBuffer(buffer, { signal: ctrl.signal });
             return { localResult, cleanText };
           },
         });
+        if (ctrl.signal.aborted) return { ok: false, cancelled: true };
         if (res.booklets.length && res.questions.length) {
           return {
             ok: true,
@@ -165,8 +224,12 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
         }
         const local = await getLocal();
         if (local.empty) return { ok: false, error: 'empty_pdf' };
-        return { ok: true, mode: 'local', ...local, aiError: 'AI returned no questions' };
+        return { ok: true, mode: 'local', ...local, aiError: 'AI returned 0 valid questions' };
       } catch (err) {
+        if (ctrl.signal.aborted || /cancelled/i.test(String(err.message || ''))) {
+          return { ok: false, cancelled: true };
+        }
+        console.error('[pdf:parse] Smart AI error, falling back to MuPDF local parser:', err);
         const local = await getLocal();
         if (local.empty) {
           return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
@@ -175,29 +238,50 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
       }
     }
 
-    // Local (Offline) mode: coordinate-aware pdfjs-dist extraction + two-column + horizontal key table + multi-booklet
+    // Local (Offline) mode powered by MuPDF WASM
+    emitProgress({ stage: 'reading', current: 0, total: 1 });
     const local = await getLocal();
+    if (ctrl.signal.aborted) return { ok: false, cancelled: true };
     if (local.empty) {
       return { ok: false, error: 'empty_pdf' };
     }
     return { ok: true, mode: 'local', ...local };
   } catch (err) {
+    if (ctrl.signal.aborted || /cancelled/i.test(String(err.message || ''))) {
+      return { ok: false, cancelled: true };
+    }
+    console.error('[pdf:parse] Fatal error:', err);
     return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
+  } finally {
+    if (jobId) activeJobs.delete(jobId);
   }
 });
 
-ipcMain.handle('ai:enrich', async (_e, { ai, questions }) => {
+ipcMain.handle('ai:enrich', async (_e, { ai, questions, jobId }) => {
+  const ctrl = new AbortController();
+  if (jobId) activeJobs.set(jobId, ctrl);
   try {
-    const items = await enrichQuestions(ai, questions);
+    const resolvedAi = await resolveAiConfig(ai);
+    const items = await enrichQuestions(resolvedAi, questions, {
+      signal: ctrl.signal,
+      onProgress: (info) => sendEvent('ai:progress', { jobId, ...info }),
+    });
     return { ok: true, items };
   } catch (err) {
+    if (ctrl.signal.aborted || /cancelled/i.test(String(err.message || ''))) {
+      return { ok: false, cancelled: true, error: 'Cancelled' };
+    }
+    console.error('[ai:enrich] Error:', err);
     return { ok: false, error: String(err.message || err) };
+  } finally {
+    if (jobId) activeJobs.delete(jobId);
   }
 });
 
 ipcMain.handle('ai:listModels', async (_e, ai) => {
   try {
-    const models = await listProviderModels(ai);
+    const resolvedAi = await resolveAiConfig(ai);
+    const models = await listProviderModels(resolvedAi);
     return { ok: true, models };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
@@ -206,7 +290,8 @@ ipcMain.handle('ai:listModels', async (_e, ai) => {
 
 ipcMain.handle('ai:test', async (_e, ai) => {
   try {
-    return await testProviderConnection(ai);
+    const resolvedAi = await resolveAiConfig(ai);
+    return await testProviderConnection(resolvedAi);
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }

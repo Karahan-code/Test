@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, TopControls } from '../components/ui';
 import { IconCheck, IconChevron, IconRefresh, IconX, IconHome, IconPlay } from '../components/Icons';
-import { fmt2, formatDuration } from '../utils';
+import { fmt2, formatDuration, formatStemForDisplay } from '../utils';
 
 function Metric({ label, value, tone, big }) {
   const { c } = useApp();
@@ -17,9 +17,15 @@ function Metric({ label, value, tone, big }) {
 }
 
 export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
-  const { c, t, lang } = useApp();
+  const { c, t, scoring } = useApp();
   const { attempt, questions, testName } = result;
   const [open, setOpen] = useState({});
+
+  const maxScore = attempt.maxScore ?? scoring.maxScore ?? 100;
+  const penaltyRule = attempt.penaltyRule ?? scoring.penaltyRule ?? 4;
+  // Recompute net & score live if user changes scoring rules in Settings while viewing results
+  const liveNet = penaltyRule > 0 ? attempt.correct - attempt.wrong / penaltyRule : attempt.correct;
+  const liveScore = attempt.total ? Math.max(0, (liveNet / attempt.total) * maxScore) : 0;
 
   const toRetry = questions.filter((q) => attempt.answers[q.id] !== q.correct || !attempt.answers[q.id]);
   const status = (q) => {
@@ -47,10 +53,14 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
             <Metric tone="correct" label={t('totalCorrect')} value={attempt.correct} />
             <Metric tone="wrong" label={t('totalWrong')} value={attempt.wrong} />
             <Metric tone="blank" label={t('totalBlank')} value={attempt.blank} />
-            <Metric tone="net" label={t('netScore')} value={fmt2(attempt.net)} />
-            <Metric tone="score" big label={t('scoreOf100')} value={fmt2(attempt.score)} />
+            <Metric tone="net" label={t('netScore')} value={fmt2(liveNet)} />
+            <Metric tone="score" big label={t('scoreOf100', { max: maxScore })} value={fmt2(liveScore)} />
           </div>
-          <p className={`text-xs ${c.sub}`}>{t('formulaNote')}</p>
+          <p className={`text-xs ${c.sub}`}>
+            {penaltyRule > 0
+              ? t('formulaNotePenalty', { n: penaltyRule, max: maxScore })
+              : t('formulaNoteNoPenalty', { max: maxScore })}
+          </p>
 
           <div className="flex flex-wrap gap-3">
             <Btn onClick={() => onRetry(toRetry)} disabled={toRetry.length === 0} title={toRetry.length === 0 ? t('retryNone') : ''}>
@@ -87,8 +97,8 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                         {st === 'correct' ? <IconCheck size={14} /> : st === 'wrong' ? <IconX size={14} /> : <span className="text-xs font-bold">–</span>}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className={`text-sm font-semibold leading-snug ${c.text}`}>
-                          {i + 1}. {q.text}
+                        <div className={`whitespace-pre-line text-sm font-semibold leading-relaxed ${c.text}`}>
+                          {i + 1}. {formatStemForDisplay(q.text)}
                         </div>
                         <div className={`mt-1 text-xs ${c.sub}`}>
                           {t('yourAnswer')}: <b className={c.text}>{a || t('blankAnswer')}</b> · {t('correctAnswer')}:{' '}

@@ -1,4 +1,6 @@
-<div align="center"> <img src="./build/icon.png" alt="Test App Icon" width="110" /> <h1>Test</h1> <p> PDF formatındaki soru bankalarını ve testleri saniyeler içinde etkileşimli masaüstü testlerine dönüştüren, klasörleme, ipucu, açıklama ve 4 yanlış 1 doğruyu götüren puanlama sistemine sahip modern masaüstü uygulaması. </p> <p> <strong>Türkçe & İngilizce (TR / EN)</strong> • <strong>Karanlık & Aydınlık Mod</strong> • <strong>Çevrimdışı & AI Destekli</strong> </p> </div>
+<div align="center"> <img src="./build/icon.png" alt="Test App Icon" width="110" /> <h1>Test</h1> <p> PDF formatındaki soru bankalarını ve testleri saniyeler içinde etkileşimli masaüstü testlerine dönüştüren, klasörleme, ipucu, açıklama ve 4 yanlış 1 doğruyu götüren puanlama sistemine sahip modern masaüstü uygulaması. </p> <p> <strong>Türkçe & İngilizce (TR / EN)</strong> • <strong>Karanlık & Aydınlık Mod</strong> • <strong>Çevrimdışı & AI Destekli</strong> • <strong>AI ile geliştirilmiş</strong> </p> </div>
+
+<div align="center"> <img src="./build/Gemini_Generated_Image.jpeg" />
 
 ✨ Özellikler
 
@@ -99,3 +101,14 @@ Veri Saklama: Yerel disk (JSON / SQLite)
 📄 Lisans
 
 Bu proje kişisel kullanım ve geliştirme amacıyla oluşturulmuştur.
+
+eklenecek v1.3.0
+1- Testleri ekledikten sonra testlerin ayarlarında (3 noktalı ayar tuşu) YZ ile ipucu açıklama oluştur seçeneği olacak.
+2- Arayüzde klasör içi klasörleme olacak ve home ekranında bu klasörler olacak. Klasörler renklendirilebilecek.
+3- Setup dosyasıyla kurulan yeni uygulamada API key boş kalacak benim apı keyleri kullanmasınlar.
+4- Testleri aynı windows dosya yöneticisinin görünüm ayarları gibi farklı görünüm ayarları olsun (tepsi card kutucuk gibi.)
+
+eklenecek v1.4.0
+1- icon.png ile açılış animasyonu oluşturulacak.
+2- testleri etiketleme özelliği olacak. etiketlerin renkleri değiştirilebilecek.
+4- klasör içi gruplandırma özelliği eklenecek.

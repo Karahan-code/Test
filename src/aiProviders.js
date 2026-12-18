@@ -1,4 +1,4 @@
-// Curated provider & model metadata used across Settings and Smart AI UI.
+// Curated provider & model metadata (Free + Paid flagships) used across Settings & Smart AI UI.
 export const PROVIDERS = [
   {
     id: 'gemini',
@@ -9,10 +9,15 @@ export const PROVIDERS = [
     keyPlaceholder: 'AIza…',
     defaultModel: 'gemini-2.5-flash',
     models: [
+      // Free tier
       { id: 'gemini-2.5-flash', tier: 'free', capability: 'pdf', isDefault: true },
       { id: 'gemini-2.5-flash-lite', tier: 'free', capability: 'pdf' },
       { id: 'gemini-2.0-flash', tier: 'free', capability: 'pdf' },
-      { id: 'gemini-2.5-pro', tier: 'free_limited', capability: 'pdf' },
+      // Paid / Pro & Preview
+      { id: 'gemini-2.5-pro', tier: 'paid', capability: 'pdf' },
+      { id: 'gemini-3-flash-preview', tier: 'paid', capability: 'pdf' },
+      { id: 'gemini-3-pro-preview', tier: 'paid', capability: 'pdf' },
+      { id: 'gemini-2.0-pro-exp', tier: 'paid', capability: 'pdf' },
     ],
   },
   {
@@ -24,13 +29,17 @@ export const PROVIDERS = [
     keyPlaceholder: 'sk-or-v1-…',
     defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
     models: [
+      // Free :free models
       { id: 'meta-llama/llama-3.3-70b-instruct:free', tier: 'free', capability: 'text', isDefault: true },
       { id: 'deepseek/deepseek-r1:free', tier: 'free', capability: 'text' },
       { id: 'qwen/qwen-2.5-72b-instruct:free', tier: 'free', capability: 'text' },
       { id: 'mistralai/mistral-small-3.1-24b-instruct:free', tier: 'free', capability: 'text' },
+      // Paid flagships
+      { id: 'google/gemini-2.5-pro', tier: 'paid', capability: 'pdf' },
       { id: 'google/gemini-2.5-flash', tier: 'paid', capability: 'pdf' },
-      { id: 'openai/gpt-4o-mini', tier: 'paid', capability: 'text' },
-      { id: 'anthropic/claude-sonnet-4', tier: 'paid', capability: 'text' },
+      { id: 'anthropic/claude-sonnet-4', tier: 'paid', capability: 'pdf' },
+      { id: 'openai/gpt-4o', tier: 'paid', capability: 'pdf' },
+      { id: 'openai/gpt-4.1', tier: 'paid', capability: 'pdf' },
     ],
   },
   {
@@ -55,11 +64,13 @@ export const PROVIDERS = [
     hasFreeTier: false,
     keyUrl: 'https://platform.openai.com/api-keys',
     keyPlaceholder: 'sk-…',
-    defaultModel: 'gpt-4o-mini',
+    defaultModel: 'gpt-4.1-mini',
     models: [
-      { id: 'gpt-4o-mini', tier: 'paid', capability: 'pdf', isDefault: true },
+      { id: 'gpt-4.1-mini', tier: 'paid', capability: 'pdf', isDefault: true },
+      { id: 'gpt-4.1', tier: 'paid', capability: 'pdf' },
+      { id: 'gpt-4o-mini', tier: 'paid', capability: 'pdf' },
       { id: 'gpt-4o', tier: 'paid', capability: 'pdf' },
-      { id: 'gpt-4.1-mini', tier: 'paid', capability: 'pdf' },
+      { id: 'o4-mini', tier: 'paid', capability: 'pdf' },
     ],
   },
   {
