@@ -95,6 +95,13 @@ export const IconHome = make(<path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10" />);
 export const IconFolderPlus = make(
   <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6" />
 );
+export const IconImage = make(
+  <>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <circle cx="8.5" cy="9.5" r="1.5" />
+    <path d="m21 16-5-5-8 8" />
+  </>
+);
 
 export function AppLogo({ size = 24 }) {
   return <img src="./icon.svg" width={size} height={size} alt="" draggable="false" />;

@@ -75,7 +75,7 @@ export const blankQuestion = () => ({
 export const isQuestionValid = (q) =>
   !!q.text.trim() &&
   q.options.length >= 2 &&
-  q.options.every((o) => o.text.trim()) &&
+  (q.hasImage || q.options.every((o) => o.text.trim())) &&
   !!q.correct &&
   q.options.some((o) => o.key === q.correct);
 
@@ -94,6 +94,7 @@ export function cleanQuestion(q) {
     hint: (q.hint || '').trim(),
     explanation: (q.explanation || '').trim(),
     flagged: !!q.flagged,
+    hasImage: !!q.hasImage,
   };
 }
 

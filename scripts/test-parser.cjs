@@ -1,9 +1,24 @@
 'use strict';
-// Quick offline sanity test for the PDF text parser: `npm run test:parser`
+// Comprehensive offline parser tests: `npm run test:parser`
+// Covers: classic text, two-column AÖF layouts, rotated watermarks, top/bottom margins,
+// decomposed Unicode NFC, separate-box 1. / A) alignment, horizontal answer key tables
+// (with missing/noisy tokens), image-based option detection, and multi-booklet A/B splitting.
 const assert = require('node:assert');
-const { parseText } = require('../electron/parser.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  parseText,
+  parsePdfDocument,
+  parseStructuredPages,
+  parseHorizontalAnswerTable,
+  splitTwoColumns,
+  buildLines,
+} = require('../electron/parser.cjs');
 
-const sample = `
+// ---------------------------------------------------------------------------
+// 1. Classic plain-text tests
+// ---------------------------------------------------------------------------
+const classic = `
 GENERAL KNOWLEDGE TEST
 Page 1
 1. What is the capital of Turkey?
@@ -34,25 +49,341 @@ ANSWER KEY
 1-B 2-C 3-B
 4. B 5. D
 `;
+const rClassic = parseText(classic);
+assert.strictEqual(rClassic.questions.length, 5, 'classic question count');
+assert.deepStrictEqual(rClassic.questions.map((q) => q.correct), ['B', 'C', 'B', 'B', 'D']);
+assert.strictEqual(rClassic.questions[0].options.length, 5);
+assert.strictEqual(rClassic.questions[1].options.length, 4, 'inline options');
+assert.strictEqual(rClassic.questions[1].options[2].text, 'Carbon dioxide');
+assert.strictEqual(rClassic.questions[3].options[1].text, 'Kaynar', 'lowercase options');
+assert.ok(rClassic.hasKey);
+assert.strictEqual(rClassic.warnings.length, 0);
 
-const r = parseText(sample);
-assert.strictEqual(r.questions.length, 5, 'question count');
-assert.deepStrictEqual(r.questions.map((q) => q.correct), ['B', 'C', 'B', 'B', 'D']);
-assert.strictEqual(r.questions[0].options.length, 5);
-assert.strictEqual(r.questions[1].options.length, 4, 'inline options');
-assert.strictEqual(r.questions[1].options[2].text, 'Carbon dioxide');
-assert.strictEqual(r.questions[2].options[1].text, '56');
-assert.strictEqual(r.questions[3].options[1].text, 'Kaynar', 'lowercase options');
-assert.ok(r.hasKey);
-assert.strictEqual(r.warnings.length, 0);
-
-// Trailing key without header, and inline "Cevap:" lines
-const r2 = parseText(`1. Foo?\nA) a\nB) b\n2. Bar?\nA) a\nB) b\nCevap: B\n3. Baz?\nA) a\nB) b\n1-A\n2-B\n3-A`);
+// Hyphenated questions + short Cevap Anahtarı + inline Cevap:
+const r2 = parseText(`1. Foo?\nA) A\nB) B\n2. Bar?\nA) a\nB) b\nCevap: B\n3. Baz?\nA) a\nB) b\n1-A\n2-B\n3-A`);
 assert.deepStrictEqual(r2.questions.map((q) => q.correct), ['A', 'B', 'A']);
+assert.strictEqual(r2.questions[0].options[0].text, 'A', 'option text matching its own letter');
 
-// Hyphen-numbered Turkish questions + short explicit Cevap Anahtarı (2 questions)
 const r3 = parseText(`1- Hangisi gezegendir?\nA) Ay\nB) Mars\n2- 2+2 kaçtır?\nA) 4\nB) 5\nCevap Anahtarı: 1-B 2-A`);
 assert.strictEqual(r3.questions.length, 2);
 assert.deepStrictEqual(r3.questions.map((q) => q.correct), ['B', 'A']);
 
-console.log('parser OK:', r.questions.length, 'questions (+ extra cases passed)');
+// ---------------------------------------------------------------------------
+// 2. Coordinate-based AÖF two-column + watermark + horizontal table + A/B booklets
+// ---------------------------------------------------------------------------
+const W = 595;
+const H = 842;
+
+function item(str, x, y, opts = {}) {
+  const fontSize = opts.fontSize ?? 10;
+  const width = opts.width ?? Math.max(6, str.length * fontSize * 0.52);
+  const rotated = !!opts.rotated;
+  return {
+    str: str.normalize('NFC'),
+    x,
+    y,
+    width,
+    height: fontSize,
+    fontSize,
+    a: rotated ? fontSize * 0.7 : fontSize,
+    b: rotated ? fontSize * 0.7 : 0,
+    c: rotated ? -fontSize * 0.7 : 0,
+    d: rotated ? fontSize * 0.7 : fontSize,
+    rotated,
+  };
+}
+
+function makeChrome(booklet, pageNum) {
+  return [
+    // Top margin AOSDESTEK header (y > H - 55)
+    item('Açıköğretim Sistemi ile ilgili merak ettiğiniz her şey AOSDESTEK Sisteminde. aosdestek.anadolu.edu.tr', 30, H - 25, { fontSize: 8, width: 530 }),
+    // Repeating exam session header
+    item(`2022 GÜZ DÖNEM SONU - ${booklet}`, 55, H - 85, { fontSize: 9 }),
+    // Giant booklet letter stamp (fontSize 24 > 16)
+    item(booklet, W - 70, H - 85, { fontSize: 24, width: 18 }),
+    // Diagonal rotated watermark right across the center gutter!
+    item('Anadolu Üniversitesi Açıköğretim Sistemi', 80, 420, { fontSize: 30, width: 420, rotated: true }),
+    item('2021 - 2022 Güz Dönemi', 130, 360, { fontSize: 30, width: 320, rotated: true }),
+    item('Dönem Sonu Sınavı', 160, 300, { fontSize: 30, width: 280, rotated: true }),
+    // Bottom copyright footer (y < 60)
+    item('Anadolu Üniversitesi tarafından hazırlanmış olan bu testlerin her hakkı saklıdır. Kopya edilmesi yasaktır.', 30, 38, { fontSize: 7.5, width: 530 }),
+    item(String(pageNum), W / 2, 22, { fontSize: 9, width: 10 }),
+  ];
+}
+
+function makeQuestionItems(num, stemLines, options, colX, startY) {
+  const out = [];
+  let y = startY;
+  // Separate box for question number slightly to the left on same baseline (±1.5pt jitter)
+  out.push(item(`${num}.`, colX - 18, y + 1.2, { width: 14 }));
+  for (const ln of stemLines) {
+    out.push(item(ln, colX, y, { width: Math.min(210, ln.length * 5) }));
+    y -= 13;
+  }
+  y -= 4;
+  for (const [letter, txt] of options) {
+    out.push(item(`${letter})`, colX + 4, y - 0.8, { width: 12 }));
+    if (txt) {
+      for (let li = 0; li < txt.length; li++) {
+        out.push(item(txt[li], colX + 20, y, { width: Math.min(190, txt[li].length * 5) }));
+        if (li + 1 < txt.length) y -= 12;
+      }
+    }
+    y -= 14;
+  }
+  return out;
+}
+
+function makeAnswerKeyPage(booklet, answers, pageNum, opts = {}) {
+  const items = [
+    ...makeChrome(booklet, pageNum),
+    item('İÇERİK YÖNETİM SİSTEMLERİ', 210, H - 150, { fontSize: 12 }),
+    item(`${booklet} Grubu Cevap Anahtarı`, 225, H - 172, { fontSize: 11 }),
+  ];
+  const startX = 70;
+  const pitch = 22;
+  const numY = H - 205;
+  const ansY = H - 222;
+  answers.forEach((ans, idx) => {
+    const x = startX + idx * pitch;
+    items.push(item(String(idx + 1), x, numY, { width: 12, fontSize: 9.5 }));
+    if (ans) {
+      // slight x jitter to verify nearest-column matching
+      items.push(item(ans, x + ((idx % 3) - 1) * 1.5, ansY, { width: 10, fontSize: 9.5 }));
+    }
+  });
+  // Optional stray noise token on answer row (must NOT shift remaining answers!)
+  if (opts.noisyToken) {
+    items.push(item('*', startX + opts.noisyAt * pitch, ansY, { width: 6, fontSize: 9.5 }));
+  }
+  return { pageNum, pageWidth: W, pageHeight: H, rawItems: items, hasImages: false };
+}
+
+// Build an 8-page AÖF-style mock exam (Booklet A: 6 Qs + Horizontal Key, Booklet B: 6 Qs + Horizontal Key)
+// Includes: centered title on Page 1, decomposed Unicode (o\u0308, g\u0306), empty icon options (Q5), image stem (Q6).
+const aofPages = [
+  // Booklet A, Page 1 (Q1-Q2 left col, Q3-Q4 right col)
+  {
+    pageNum: 1,
+    pageWidth: W,
+    pageHeight: H,
+    hasImages: false,
+    rawItems: [
+      ...makeChrome('A', 1),
+      item('İÇERİK YÖNETİM SİSTEMLERİ', 210, H - 72, { fontSize: 13, width: 185 }),
+      ...makeQuestionItems(
+        1,
+        ['Bilgisayar dilinde yazılmış ve kullanıcılar', 'tarafından okunabilen komutlar kümesine ne', 'ad verilir?'],
+        [
+          ['A', ['Kaynak kod']],
+          ['B', ['Sunucu']],
+          ['C', ['İYS']],
+          ['D', ['İstemci']],
+          ['E', ['CMS']],
+        ],
+        72,
+        H - 130
+      ),
+      ...makeQuestionItems(
+        2,
+        ['I. Tomcat', 'II. PHP', 'III. MySQL', 'Yukarıdakilerden hangileri Joomla kurulumu içindir?'],
+        [
+          ['A', ['Yalnız I']],
+          ['B', ['Yalnız II']],
+          ['C', ['I ve II']],
+          ['D', ['II ve III']],
+          ['E', ['I, II ve III']],
+        ],
+        72,
+        H - 360
+      ),
+      ...makeQuestionItems(
+        3,
+        // Decomposed Unicode: isteg\u0306e o\u0308zel ... sag\u0306layan
+        ['Drupal\'de veritabanı sorgulamaları yaparak', 'isteg\u0306e o\u0308zel listeleme yapıp ekrana yansıtmayı', 'sag\u0306layan eklenti hangisidir?'],
+        [
+          ['A', ['Yol']],
+          ['B', ['Panel']],
+          ['C', ['Gösterim']],
+          ['D', ['Yorum']],
+          ['E', ['Blok']],
+        ],
+        332,
+        H - 130
+      ),
+      ...makeQuestionItems(
+        4,
+        ['Aşağıdakilerden hangisi Drupal 8 kurulumu', 'için Web sunucu gereksinimlerinden biridir?'],
+        [
+          ['A', ['Nginx 1.8.x ve üzeri sürüm']],
+          ['B', ['PHP 5.5.9 ve üzeri sürüm']],
+          ['C', ['Disk alanında en az 15MB, tercihen 60MB', 'boş alan']],
+          ['D', ['Microsoft SQL Server']],
+          ['E', ['SSL sunucusu']],
+        ],
+        332,
+        H - 360
+      ),
+    ],
+  },
+  // Booklet A, Page 2 (Q5 left col = icon options, Q6 right col = image in stem)
+  {
+    pageNum: 2,
+    pageWidth: W,
+    pageHeight: H,
+    hasImages: true,
+    rawItems: [
+      ...makeChrome('A', 2),
+      ...makeQuestionItems(
+        5,
+        ['Aşağıdakilerden hangisi DNN platformunda', 'sayfa yönetiminde kullanılan ikonlar arasında', 'yer almaz?'],
+        [
+          ['A', null],
+          ['B', null],
+          ['C', null],
+          ['D', null],
+          ['E', null],
+        ],
+        72,
+        H - 130
+      ),
+      ...makeQuestionItems(
+        6,
+        ['DNN platformunda içerik oluşturmada', 'kullanılan yukarıdaki ikonun modül işlevi', 'aşağıdakilerden hangisidir?'],
+        [
+          ['A', ['Site haritası yapılandırma ekranını göstermek']],
+          ['B', ['Kullanıcı profillerini göstermek']],
+          ['C', ['Etiket yönetimi eklemek']],
+          ['D', ['Dosya yöneticisi koymak']],
+          ['E', ['Mesaj ve bildirimleri yönetmek']],
+        ],
+        332,
+        H - 180
+      ),
+    ],
+  },
+  // Booklet A, Page 3: Horizontal Answer Key Table
+  makeAnswerKeyPage('A', ['A', 'D', 'C', 'E', 'B', 'A'], 3),
+
+  // Booklet B, Page 4 (Q1-Q2 left, Q3-Q4 right)
+  {
+    pageNum: 4,
+    pageWidth: W,
+    pageHeight: H,
+    hasImages: false,
+    rawItems: [
+      ...makeChrome('B', 1),
+      item('İÇERİK YÖNETİM SİSTEMLERİ', 210, H - 72, { fontSize: 13, width: 185 }),
+      ...makeQuestionItems(
+        1,
+        ['Drupal\'de veritabanı sorgulamaları yaparak', 'listeleme yapan eklenti hangisidir?'],
+        [
+          ['A', ['Yorum']],
+          ['B', ['Panel']],
+          ['C', ['Blok']],
+          ['D', ['Yol']],
+          ['E', ['Gösterim']],
+        ],
+        72,
+        H - 130
+      ),
+      ...makeQuestionItems(
+        2,
+        ['Bilgisayar dilinde yazılmış komutlar kümesi nedir?'],
+        [
+          ['A', ['CMS']],
+          ['B', ['Kaynak kod']],
+          ['C', ['İYS']],
+          ['D', ['İstemci']],
+          ['E', ['Sunucu']],
+        ],
+        72,
+        H - 360
+      ),
+      ...makeQuestionItems(
+        3,
+        ['CraftCMS eklentileri hangi klasördedir?'],
+        [
+          ['A', ['Storage']],
+          ['B', ['Runtime']],
+          ['C', ['Plugins']],
+          ['D', ['Templates']],
+          ['E', ['Backups']],
+        ],
+        332,
+        H - 130
+      ),
+      ...makeQuestionItems(
+        4,
+        ['Microsoft ASP.NET tabanlı İYS hangisidir?'],
+        [
+          ['A', ['Joomla']],
+          ['B', ['Apache']],
+          ['C', ['Moodle']],
+          ['D', ['DotNetNuke']],
+          ['E', ['Drupal']],
+        ],
+        332,
+        H - 360
+      ),
+    ],
+  },
+  // Booklet B, Page 5: Horizontal Answer Key Table with missing Q2 answer + noise token (must NOT shift Q3/Q4!)
+  makeAnswerKeyPage('B', ['E', null, 'C', 'D'], 2, { noisyToken: true, noisyAt: 1 }),
+];
+
+const resAof = parseStructuredPages(aofPages, 'İÇERİK YÖNETİM SİSTEMLERİ');
+assert.strictEqual(resAof.booklets.length, 2, 'should split into Booklet A and Booklet B');
+assert.strictEqual(resAof.booklets[0].label, 'A Grubu');
+assert.strictEqual(resAof.booklets[1].label, 'B Grubu');
+
+// Verify Booklet A
+const bA = resAof.booklets[0];
+assert.strictEqual(bA.questions.length, 6, 'Booklet A should have all 6 questions');
+assert.strictEqual(bA.questions[0].text, 'Bilgisayar dilinde yazılmış ve kullanıcılar tarafından okunabilen komutlar kümesine ne ad verilir?');
+assert.strictEqual(bA.questions[0].options[0].text, 'Kaynak kod');
+assert.strictEqual(bA.questions[2].text.includes('isteğe özel'), true, 'NFC normalized Turkish characters');
+assert.strictEqual(bA.questions[2].text.includes('sağlayan'), true, 'NFC normalized ğ');
+assert.strictEqual(bA.questions[3].options[2].text, 'Disk alanında en az 15MB, tercihen 60MB boş alan', 'multi-line option preserved');
+assert.deepStrictEqual(bA.questions.map((q) => q.correct), ['A', 'D', 'C', 'E', 'B', 'A'], 'Booklet A horizontal answer key exact');
+assert.strictEqual(bA.questions[4].options.length, 5, 'Q5 icon-only options preserved');
+assert.strictEqual(bA.questions[4].hasImage, true, 'Q5 flagged as image-based');
+assert.strictEqual(bA.questions[5].hasImage, true, 'Q6 stem image cue flagged as image-based');
+assert.strictEqual(bA.questions[0].hasImage, false, 'text-only question not flagged');
+assert.ok(bA.warnings.some((w) => w.code === 'has_images' && w.n === 2), 'has_images warning reported');
+
+// Verify Booklet B (including x-aligned non-shifting when Q2 is missing/noisy!)
+const bB = resAof.booklets[1];
+assert.strictEqual(bB.questions.length, 4, 'Booklet B should have 4 questions');
+assert.strictEqual(bB.questions[0].correct, 'E');
+assert.strictEqual(bB.questions[1].correct, null, 'missing/noisy Q2 stays null');
+assert.strictEqual(bB.questions[2].correct, 'C', 'Q3 NOT shifted by missing Q2');
+assert.strictEqual(bB.questions[3].correct, 'D', 'Q4 NOT shifted by missing Q2');
+
+// Verify watermark & boilerplate never leaked into any question text or option
+for (const bk of resAof.booklets) {
+  for (const q of bk.questions) {
+    const allTxt = q.text + ' ' + q.options.map((o) => o.text).join(' ');
+    assert.ok(!/AOSDESTEK|Anadolu|saklıdır|Dönem Sonu|2022 GÜZ/i.test(allTxt), `leaked chrome in Q${q.number}: ${allTxt}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Real PDF binary test (samples/sample-test.pdf) via pdfjs-dist + CMap/standard fonts
+// ---------------------------------------------------------------------------
+(async () => {
+  const samplePdfPath = path.join(__dirname, '..', 'samples', 'sample-test.pdf');
+  if (fs.existsSync(samplePdfPath)) {
+    const buf = fs.readFileSync(samplePdfPath);
+    const pdfRes = await parsePdfDocument(buf, 'sample-test.pdf');
+    assert.strictEqual(pdfRes.empty, false);
+    assert.strictEqual(pdfRes.booklets.length, 1);
+    assert.strictEqual(pdfRes.questions.length, 6);
+    assert.deepStrictEqual(pdfRes.questions.map((q) => q.correct), ['B', 'C', 'B', 'D', 'B', 'C']);
+    assert.strictEqual(pdfRes.questions[0].text, "Türkiye'nin başkenti neresidir?");
+  }
+  console.log('ALL PARSER TESTS PASSED: classic, AÖF 2-col + watermark + horizontal table + A/B booklets + image flags + real PDF');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

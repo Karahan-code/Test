@@ -291,7 +291,9 @@ export function QuizView({ session, onFinish, onExit }) {
                       {o.key}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className={`text-[15px] leading-relaxed ${c.text}`}>{o.text}</div>
+                      <div className={`text-[15px] leading-relaxed ${o.text ? c.text : `${c.sub} italic`}`}>
+                        {o.text || `[${t('containsImage')}]`}
+                      </div>
                       {showFb && q.correct && chosen && isRight && (
                         <div className={`mt-2 flex items-center gap-1.5 text-sm font-bold ${c.correctText}`}>
                           <IconCheck size={17} /> {t('correct')}

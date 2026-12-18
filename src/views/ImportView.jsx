@@ -5,20 +5,48 @@ import { QuestionsEditor } from '../components/QuestionEditor';
 import { IconUpload, IconSparkles, IconArrowLeft, IconRefresh } from '../components/Icons';
 import { cleanQuestion, isQuestionValid, uid } from '../utils';
 
+function hydrateQuestions(list) {
+  return (list || []).map((q) => ({
+    id: uid(),
+    text: q.text || '',
+    options: (q.options || []).map((o) => ({
+      key: o.key,
+      text: o.text || '',
+      explanation: o.explanation || '',
+    })),
+    correct: q.correct || null,
+    hint: q.hint || '',
+    explanation: q.explanation || '',
+    hasImage: !!q.hasImage,
+  }));
+}
+
 export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goSettings }) {
   const { db, c, t, api, aiConfig, aiEnabled, settings, actions, toast } = useApp();
   const [phase, setPhase] = useState(initialFile ? 'parsing' : 'idle');
   const [mode, setMode] = useState(settings.parseMode === 'ai' && aiEnabled ? 'ai' : 'local');
   const [error, setError] = useState('');
+  const [baseTitle, setBaseTitle] = useState('');
   const [name, setName] = useState('');
+  const [nameEdited, setNameEdited] = useState(false);
   const [folderId, setFolderId] = useState(defaultFolderId || '');
-  const [questions, setQuestions] = useState([]);
-  const [warnings, setWarnings] = useState([]);
+  const [booklets, setBooklets] = useState([]);
+  const [activeIdx, setActiveIdx] = useState(0);
   const [notice, setNotice] = useState('');
   const [hover, setHover] = useState(false);
   const fileRef = useRef(null);
   const lastFile = useRef(null);
   const started = useRef(false);
+
+  const activeBooklet = booklets[activeIdx] || { label: '', questions: [], warnings: [], hasKey: false };
+  const questions = activeBooklet.questions || [];
+  const warnings = activeBooklet.warnings || [];
+
+  const setQuestions = (nextQs) => {
+    setBooklets((prev) =>
+      prev.map((b, i) => (i === activeIdx ? { ...b, questions: typeof nextQs === 'function' ? nextQs(b.questions) : nextQs } : b))
+    );
+  };
 
   const run = async (file, m) => {
     lastFile.current = file;
@@ -33,18 +61,27 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
         setPhase('idle');
         return;
       }
-      setName((prev) => prev || res.title);
-      setQuestions(
-        res.questions.map((q) => ({
-          id: uid(),
-          text: q.text,
-          options: q.options,
-          correct: q.correct,
-          hint: q.hint || '',
-          explanation: q.explanation || '',
-        }))
-      );
-      setWarnings(res.warnings || []);
+
+      const rawBooklets =
+        Array.isArray(res.booklets) && res.booklets.length
+          ? res.booklets
+          : [{ label: '', questions: res.questions || [], warnings: res.warnings || [], hasKey: !!res.hasKey }];
+
+      const hydrated = rawBooklets.map((b) => ({
+        label: b.label || '',
+        code: b.code || null,
+        questions: hydrateQuestions(b.questions),
+        warnings: b.warnings || [],
+        hasKey: !!b.hasKey,
+      }));
+
+      const title = res.title || file.name.replace(/\.pdf$/i, '') || 'Test';
+      setBaseTitle(title);
+      setBooklets(hydrated);
+      setActiveIdx(0);
+      setNameEdited(false);
+      setName(hydrated.length > 1 && hydrated[0].label ? `${title} - ${hydrated[0].label}` : title);
+
       if (res.aiError) setNotice(t('aiFallback', { msg: String(res.aiError).slice(0, 140) }));
       setPhase('preview');
     } catch (err) {
@@ -67,7 +104,15 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
       return;
     }
     setName('');
+    setNameEdited(false);
     run(file, mode);
+  };
+
+  const selectBooklet = (idx) => {
+    setActiveIdx(idx);
+    if (!nameEdited && booklets.length > 1 && booklets[idx]?.label) {
+      setName(`${baseTitle} - ${booklets[idx].label}`);
+    }
   };
 
   const warnText = (w) => {
@@ -75,6 +120,7 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
     if (w.code === 'no_options') return t('warnNoOptions', { n: w.n });
     if (w.code === 'no_key') return t('warnNoKey', { n: w.n });
     if (w.code === 'missing_correct') return t('warnMissingCorrect', { n: w.n });
+    if (w.code === 'has_images') return t('warnHasImages', { n: w.n });
     return '';
   };
 
@@ -86,6 +132,27 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
     }
     const id = actions.addTest({ name: name || 'Test', folderId: folderId || null, questions: cleaned });
     onDone(id, folderId || null);
+  };
+
+  const saveAll = () => {
+    let lastId = null;
+    for (let i = 0; i < booklets.length; i++) {
+      const b = booklets[i];
+      const cleaned = b.questions.map(cleanQuestion).filter((q) => q.text && q.options.length >= 2);
+      if (!cleaned.some(isQuestionValid)) continue;
+      const testName =
+        i === activeIdx && nameEdited && name.trim()
+          ? name.trim()
+          : b.label
+            ? `${baseTitle || 'Test'} - ${b.label}`
+            : `${baseTitle || 'Test'} (${i + 1})`;
+      lastId = actions.addTest({ name: testName, folderId: folderId || null, questions: cleaned });
+    }
+    if (!lastId) {
+      toast(t('needAtLeast'));
+      return;
+    }
+    onDone(lastId, folderId || null);
   };
 
   const header = (
@@ -192,12 +259,36 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
           <p className={`text-sm ${c.sub}`}>
             {t('previewTitle')} · <span className={c.text}>{t('parsedCount', { n: questions.length })}</span>
           </p>
+
+          {booklets.length > 1 && (
+            <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${c.hintBox}`}>
+              <div>
+                <div className={`text-sm font-semibold ${c.hintText}`}>{t('bookletFound', { n: booklets.length })}</div>
+                <div className={`text-xs ${c.sub}`}>{t('bookletSelect')}</div>
+              </div>
+              <select
+                value={activeIdx}
+                onChange={(e) => selectBooklet(Number(e.target.value))}
+                className={`rounded-xl border px-3.5 py-2 text-sm font-medium outline-none ${c.input}`}
+              >
+                {booklets.map((b, i) => (
+                  <option key={i} value={i}>
+                    {b.label} ({t('questionsCount', { n: b.questions.length })})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid gap-3 md:grid-cols-2">
             <div>
               <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('testName')}</label>
               <input
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setNameEdited(true);
+                  setName(e.target.value);
+                }}
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none ${c.input}`}
               />
             </div>
@@ -232,17 +323,22 @@ export function ImportView({ initialFile, defaultFolderId, onDone, onCancel, goS
                 run(lastFile.current, 'ai');
               }}
             >
-              <IconRefresh size={15} /> {t('aiMode')}
+              <IconRefresh size={15} /> {t('reparseWithAi')}
             </Btn>
           )}
 
           <QuestionsEditor questions={questions} setQuestions={setQuestions} />
         </div>
       </div>
-      <div className={`flex justify-end gap-3 border-t px-8 py-4 ${c.border} ${c.bg}`}>
+      <div className={`flex flex-wrap justify-end gap-3 border-t px-8 py-4 ${c.border} ${c.bg}`}>
         <Btn kind="outline" onClick={onCancel}>
           {t('discard')}
         </Btn>
+        {booklets.length > 1 && (
+          <Btn kind="outline" onClick={saveAll}>
+            {t('saveAllBooklets', { n: booklets.length })}
+          </Btn>
+        )}
         <Btn onClick={save}>{t('saveTest')}</Btn>
       </div>
     </div>

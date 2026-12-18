@@ -3,8 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, Menu, nativeImage, session, shell } = require('electron');
 const store = require('./store.cjs');
-const { parseText, parsePdfBuffer, extractAnswerKey, normalizeText } = require('./parser.cjs');
-const { parseWithAI, parsePdfBinaryWithGemini, enrichQuestions, callLLM } = require('./ai.cjs');
+const { parsePdfDocument } = require('./parser.cjs');
+const { parsePdfMultimodalWithAI, enrichQuestions, callLLM } = require('./ai.cjs');
+const { renderPdfPagesToPngs } = require('./pdf-render.cjs');
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const isDev = !!DEV_URL;
@@ -124,48 +125,42 @@ ipcMain.handle('win:theme', (_e, theme) => {
 ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
   try {
     const buffer = Buffer.from(data);
-    const title = String(fileName || 'Test').replace(/\.pdf$/i, '');
-    const rawText = await parsePdfBuffer(buffer);
-    const text = normalizeText(rawText);
-    if (text.replace(/\s/g, '').length < 20) {
-      if (mode === 'ai' && ai?.apiKey && ai.provider !== 'openai') {
-        try {
-          const res = await parsePdfBinaryWithGemini(ai, buffer);
-          if (res.questions.length) {
-            return { ok: true, mode: 'ai', title: res.title || title, questions: res.questions, warnings: [] };
-          }
-        } catch (err) {
-          return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
-        }
-      }
-      return { ok: false, error: 'empty_pdf' };
-    }
-    const local = parseText(rawText);
+    const fallbackTitle = String(fileName || 'Test').replace(/\.pdf$/i, '');
 
+    // Smart AI mode: send the original PDF directly (multimodal), never locally extracted raw text.
     if (mode === 'ai' && ai?.apiKey) {
       try {
-        const { key } = extractAnswerKey(text);
-        const keyText = Object.keys(key).length
-          ? Object.entries(key)
-              .map(([n, l]) => `${n}-${l}`)
-              .join(' ')
-          : '';
-        const res = await parseWithAI(ai, text, keyText);
-        if (res.questions.length) {
+        const res = await parsePdfMultimodalWithAI(ai, buffer, fileName, renderPdfPagesToPngs);
+        if (res.booklets.length && res.questions.length) {
           return {
             ok: true,
             mode: 'ai',
-            title: res.title || title,
+            title: res.title || fallbackTitle,
+            booklets: res.booklets,
             questions: res.questions,
-            warnings: [],
+            warnings: res.warnings,
+            hasKey: res.hasKey,
           };
         }
-        return { ok: true, mode: 'local', title, ...local, aiError: 'AI returned no questions' };
+        // If AI returned no questions, fall back to offline coordinate-aware parser
+        const local = await parsePdfDocument(buffer, fileName);
+        if (local.empty) return { ok: false, error: 'empty_pdf' };
+        return { ok: true, mode: 'local', ...local, aiError: 'AI returned no questions' };
       } catch (err) {
-        return { ok: true, mode: 'local', title, ...local, aiError: String(err.message || err) };
+        const local = await parsePdfDocument(buffer, fileName);
+        if (local.empty) {
+          return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
+        }
+        return { ok: true, mode: 'local', ...local, aiError: String(err.message || err) };
       }
     }
-    return { ok: true, mode: 'local', title, ...local };
+
+    // Local (Offline) mode: coordinate-aware pdfjs-dist extraction + two-column + horizontal key table + multi-booklet
+    const local = await parsePdfDocument(buffer, fileName);
+    if (local.empty) {
+      return { ok: false, error: 'empty_pdf' };
+    }
+    return { ok: true, mode: 'local', ...local };
   } catch (err) {
     return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
   }

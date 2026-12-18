@@ -3,7 +3,7 @@ import { useApp } from '../i18n';
 import { LETTERS, blankQuestion } from '../utils';
 import { enrichWithAI } from '../ai';
 import { Btn } from './ui';
-import { IconPlus, IconSparkles, IconTrash, IconCheck, IconFlag } from './Icons';
+import { IconPlus, IconSparkles, IconTrash, IconCheck, IconFlag, IconImage } from './Icons';
 
 function Field({ label, children }) {
   const { c } = useApp();
@@ -41,11 +41,16 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
   return (
     <div className={`rounded-2xl border p-5 ${c.card} ${c.border}`}>
       <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className={`text-sm font-semibold ${c.text}`}>{t('questionN', { n: index + 1 })}</span>
           {!q.correct && (
             <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${c.warnBox}`}>
               {t('missingCorrect')}
+            </span>
+          )}
+          {q.hasImage && (
+            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${c.hintBox} ${c.hintText}`}>
+              <IconImage size={12} /> {t('containsImage')}
             </span>
           )}
           {q.flagged && <IconFlag size={14} className={c.dangerText} />}
@@ -88,7 +93,7 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
                   </button>
                   <input
                     value={o.text}
-                    placeholder={t('optionText', { k: o.key })}
+                    placeholder={q.hasImage && !o.text ? t('imageOptionPlaceholder') : t('optionText', { k: o.key })}
                     onChange={(e) => setOpt(i, { text: e.target.value })}
                     className={inputCls}
                   />

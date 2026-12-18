@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>PDF Renderer</title>
+  </head>
+  <body>
+    <script type="module">
+      window.__renderPdfPages = async function ({ base64, pdfjsUrl, workerUrl, cMapUrl, standardFontDataUrl, maxPages, scale }) {
+        const pdfjs = await import(pdfjsUrl);
+        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+        const raw = atob(base64);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        const doc = await pdfjs.getDocument({
+          data: bytes,
+          cMapUrl,
+          cMapPacked: true,
+          standardFontDataUrl,
+          useSystemFonts: true,
+        }).promise;
+        const limit = Math.min(doc.numPages, maxPages || 20);
+        const out = [];
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        for (let p = 1; p <= limit; p++) {
+          const page = await doc.getPage(p);
+          const vp = page.getViewport({ scale: scale || 1.6 });
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          out.push(canvas.toDataURL('image/png'));
+          page.cleanup();
+        }
+        await doc.destroy();
+        return out;
+      };
+    </script>
+  </body>
+</html>
