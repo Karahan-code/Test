@@ -44,6 +44,10 @@ const dark = {
   track: 'bg-[#2D2F33]',
   toast: 'bg-[#E8EAED] text-[#131314]',
   warnBox: 'border-[#5F4B1D] bg-[#2A2310] text-[#FDD663]',
+  badgeFree: 'border-[#34A853] bg-[#132218] text-[#34A853]',
+  badgePaid: 'border-[#5F4B1D] bg-[#2A2310] text-[#FDD663]',
+  badgePdf: 'border-[#2B4A7A] bg-[#16233A] text-[#8AB4F8]',
+  badgeText: 'border-[#2D2F33] bg-[#26282C] text-[#9AA0A6]',
 };
 
 const light = {
@@ -91,6 +95,10 @@ const light = {
   track: 'bg-[#E8EAED]',
   toast: 'bg-[#202124] text-[#F8F9FA]',
   warnBox: 'border-[#FDE293] bg-[#FEF7E0] text-[#B06000]',
+  badgeFree: 'border-[#1E8E3E] bg-[#E6F4EA] text-[#1E8E3E]',
+  badgePaid: 'border-[#FDE293] bg-[#FEF7E0] text-[#B06000]',
+  badgePdf: 'border-[#AECBFA] bg-[#E8F0FE] text-[#1967D2]',
+  badgeText: 'border-[#DADCE0] bg-[#F1F3F4] text-[#5F6368]',
 };
 
 export const themes = { dark, light };

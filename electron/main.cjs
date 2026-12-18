@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, Menu, nativeImage, session, shell } = require('electron');
 const store = require('./store.cjs');
-const { parsePdfDocument } = require('./parser.cjs');
-const { parsePdfMultimodalWithAI, enrichQuestions, callLLM } = require('./ai.cjs');
+const { parsePdfDocument, parsePdfBuffer } = require('./parser.cjs');
+const { parsePdfWithAI, enrichQuestions, listProviderModels, testProviderConnection } = require('./ai.cjs');
 const { renderPdfPagesToPngs } = require('./pdf-render.cjs');
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
@@ -108,6 +108,11 @@ ipcMain.handle('db:openFolder', async () => {
   if (fs.existsSync(p)) shell.showItemInFolder(p);
   else await shell.openPath(path.dirname(p));
 });
+ipcMain.handle('shell:openExternal', async (_e, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    await shell.openExternal(url);
+  }
+});
 
 ipcMain.handle('win:theme', (_e, theme) => {
   if (!win || win.isDestroyed()) return;
@@ -126,11 +131,27 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
   try {
     const buffer = Buffer.from(data);
     const fallbackTitle = String(fileName || 'Test').replace(/\.pdf$/i, '');
+    const aiReady = ai && (ai.provider === 'ollama' ? !!(ai.baseUrl || '').trim() : !!(ai.apiKey || '').trim());
 
-    // Smart AI mode: send the original PDF directly (multimodal), never locally extracted raw text.
-    if (mode === 'ai' && ai?.apiKey) {
+    let cachedLocal = null;
+    const getLocal = async () => {
+      if (!cachedLocal) cachedLocal = await parsePdfDocument(buffer, fileName);
+      return cachedLocal;
+    };
+
+    // Smart AI mode: PDF-capable models get the raw PDF multimodal; text-only models get clean local text.
+    if (mode === 'ai' && aiReady) {
       try {
-        const res = await parsePdfMultimodalWithAI(ai, buffer, fileName, renderPdfPagesToPngs);
+        const res = await parsePdfWithAI(ai, {
+          buffer,
+          fileName,
+          renderPagesToPng: renderPdfPagesToPngs,
+          extractLocal: async () => {
+            const localResult = await getLocal();
+            const cleanText = await parsePdfBuffer(buffer);
+            return { localResult, cleanText };
+          },
+        });
         if (res.booklets.length && res.questions.length) {
           return {
             ok: true,
@@ -142,12 +163,11 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
             hasKey: res.hasKey,
           };
         }
-        // If AI returned no questions, fall back to offline coordinate-aware parser
-        const local = await parsePdfDocument(buffer, fileName);
+        const local = await getLocal();
         if (local.empty) return { ok: false, error: 'empty_pdf' };
         return { ok: true, mode: 'local', ...local, aiError: 'AI returned no questions' };
       } catch (err) {
-        const local = await parsePdfDocument(buffer, fileName);
+        const local = await getLocal();
         if (local.empty) {
           return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
         }
@@ -156,7 +176,7 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai }) => {
     }
 
     // Local (Offline) mode: coordinate-aware pdfjs-dist extraction + two-column + horizontal key table + multi-booklet
-    const local = await parsePdfDocument(buffer, fileName);
+    const local = await getLocal();
     if (local.empty) {
       return { ok: false, error: 'empty_pdf' };
     }
@@ -175,10 +195,18 @@ ipcMain.handle('ai:enrich', async (_e, { ai, questions }) => {
   }
 });
 
+ipcMain.handle('ai:listModels', async (_e, ai) => {
+  try {
+    const models = await listProviderModels(ai);
+    return { ok: true, models };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
 ipcMain.handle('ai:test', async (_e, ai) => {
   try {
-    await callLLM(ai, 'Reply with the JSON object {"ok": true}.', 'ping');
-    return { ok: true };
+    return await testProviderConnection(ai);
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }

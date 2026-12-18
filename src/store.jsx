@@ -6,15 +6,22 @@ import { uid } from './utils';
 const api = typeof window !== 'undefined' ? window.api : undefined;
 
 const fallbackDb = () => ({
-  version: 1,
+  version: 2,
   folders: [],
   tests: [],
   settings: {
     theme: 'dark',
     lang: null,
     aiProvider: 'gemini',
-    apiKey: '',
-    aiModel: '',
+    apiKeys: { gemini: '', openrouter: '', groq: '', openai: '' },
+    aiModels: {
+      gemini: 'gemini-2.5-flash',
+      openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
+      groq: 'llama-3.3-70b-versatile',
+      openai: 'gpt-4o-mini',
+      ollama: '',
+    },
+    ollamaBaseUrl: 'http://localhost:11434',
     parseMode: 'local',
     sidebarCollapsed: false,
   },
@@ -24,7 +31,19 @@ const fallbackDb = () => ({
 const bridge = api || {
   loadDb: async () => {
     try {
-      return JSON.parse(localStorage.getItem('test-db')) || fallbackDb();
+      const parsed = JSON.parse(localStorage.getItem('test-db'));
+      if (!parsed) return fallbackDb();
+      const base = fallbackDb();
+      return {
+        ...base,
+        ...parsed,
+        settings: {
+          ...base.settings,
+          ...(parsed.settings || {}),
+          apiKeys: { ...base.settings.apiKeys, ...(parsed.settings?.apiKeys || {}) },
+          aiModels: { ...base.settings.aiModels, ...(parsed.settings?.aiModels || {}) },
+        },
+      };
     } catch {
       return fallbackDb();
     }
@@ -32,10 +51,12 @@ const bridge = api || {
   saveDb: async (db) => localStorage.setItem('test-db', JSON.stringify(db)),
   getDataPath: async () => 'localStorage (browser preview)',
   openDataFolder: async () => {},
+  openExternal: async (url) => window.open(url, '_blank', 'noopener'),
   setWindowTheme: async () => {},
   parsePdf: async () => ({ ok: false, error: 'parse_failed', detail: 'Electron required' }),
   aiEnrich: async () => ({ ok: false, error: 'Electron required' }),
   aiTest: async () => ({ ok: false, error: 'Electron required' }),
+  aiListModels: async () => ({ ok: false, error: 'Electron required' }),
 };
 export const bridgeApi = bridge;
 
@@ -90,6 +111,18 @@ export function AppProvider({ children }) {
       setSettings: (patch) =>
         mutate((d) => {
           d.settings = { ...d.settings, ...patch };
+          return d;
+        }),
+      setProviderKey: (provider, value) =>
+        mutate((d) => {
+          if (!d.settings.apiKeys) d.settings.apiKeys = {};
+          d.settings.apiKeys[provider] = value;
+          return d;
+        }),
+      setProviderModel: (provider, value) =>
+        mutate((d) => {
+          if (!d.settings.aiModels) d.settings.aiModels = {};
+          d.settings.aiModels[provider] = value;
           return d;
         }),
       addFolder: (name) => {
@@ -162,10 +195,16 @@ export function AppProvider({ children }) {
     [mutate]
   );
 
+  const activeProvider = settings?.aiProvider || 'gemini';
   const aiConfig = settings
-    ? { provider: settings.aiProvider, apiKey: (settings.apiKey || '').trim(), model: settings.aiModel }
+    ? {
+        provider: activeProvider,
+        apiKey: (settings.apiKeys?.[activeProvider] || '').trim(),
+        model: (settings.aiModels?.[activeProvider] || '').trim(),
+        baseUrl: (settings.ollamaBaseUrl || 'http://localhost:11434').trim(),
+      }
     : null;
-  const aiEnabled = !!aiConfig?.apiKey;
+  const aiEnabled = !!aiConfig && (aiConfig.provider === 'ollama' ? !!aiConfig.baseUrl : !!aiConfig.apiKey);
 
   if (!db) {
     return (

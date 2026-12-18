@@ -102,6 +102,7 @@ export const IconImage = make(
     <path d="m21 16-5-5-8 8" />
   </>
 );
+export const IconChevronDown = make(<path d="m6 9 6 6 6-6" />);
 
 export function AppLogo({ size = 24 }) {
   return <img src="./icon.svg" width={size} height={size} alt="" draggable="false" />;

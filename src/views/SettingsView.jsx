@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../i18n';
+import { PROVIDERS, getProviderMeta } from '../aiProviders';
 import { Btn, TopControls } from '../components/ui';
+import { ModelSelector } from '../components/ModelSelector';
 import { IconMoon, IconSun, IconEye, IconFolderOpen } from '../components/Icons';
-
-const DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini' };
 
 function Section({ title, children, desc }) {
   const { c } = useApp();
@@ -23,6 +23,7 @@ function Seg({ options, value, onChange }) {
       {options.map((o) => (
         <button
           key={o.id}
+          type="button"
           onClick={() => onChange(o.id)}
           className={`flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium ${
             value === o.id ? c.primaryBtn : `${c.sub} ${c.subHover}`
@@ -37,28 +38,98 @@ function Seg({ options, value, onChange }) {
 }
 
 export function SettingsPanel() {
-  const { c, t, settings, actions, themeName, lang, setTheme, setLang, api, aiEnabled } = useApp();
+  const { c, t, settings, actions, themeName, lang, setTheme, setLang, api, aiEnabled, toast } = useApp();
   const [showKey, setShowKey] = useState(false);
   const [status, setStatus] = useState(null);
   const [testing, setTesting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [liveModels, setLiveModels] = useState({});
   const [dataPath, setDataPath] = useState('');
+
+  const providerId = settings.aiProvider || 'gemini';
+  const meta = getProviderMeta(providerId);
+  const isOllama = providerId === 'ollama';
+  const currentKey = settings.apiKeys?.[providerId] || '';
+  const currentModel = settings.aiModels?.[providerId] ?? meta.defaultModel ?? '';
+  const ollamaUrl = settings.ollamaBaseUrl || 'http://localhost:11434';
+  const modelsForProvider = liveModels[providerId] ?? meta.models;
+
   const inputCls = `w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none ${c.input}`;
 
   useEffect(() => {
     api.getDataPath?.().then((p) => p && setDataPath(p));
   }, [api]);
 
-  const testKey = async () => {
+  const refreshModels = useCallback(
+    async ({ silent = false } = {}) => {
+      setRefreshing(true);
+      try {
+        const res = await api.aiListModels({
+          provider: providerId,
+          apiKey: currentKey.trim(),
+          baseUrl: ollamaUrl.trim(),
+        });
+        if (res?.ok && Array.isArray(res.models)) {
+          setLiveModels((prev) => ({ ...prev, [providerId]: res.models }));
+          // Auto-select the first discovered Ollama model when none is selected yet
+          if (providerId === 'ollama' && !currentModel && res.models.length > 0) {
+            actions.setProviderModel('ollama', res.models[0].id);
+          }
+          if (!silent) toast(t('modelsRefreshed', { n: res.models.length }));
+        } else if (!silent && res?.error) {
+          toast(t('modelsRefreshErr', { msg: String(res.error).slice(0, 120) }));
+        }
+      } catch (err) {
+        if (!silent) toast(t('modelsRefreshErr', { msg: String(err.message || err).slice(0, 120) }));
+      }
+      setRefreshing(false);
+    },
+    [api, providerId, currentKey, ollamaUrl, currentModel, actions, toast, t]
+  );
+
+  // Auto-populate Ollama local models when switching to Ollama
+  useEffect(() => {
+    if (providerId === 'ollama' && !liveModels.ollama) {
+      refreshModels({ silent: true });
+    }
+  }, [providerId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleProviderChange = (nextProv) => {
+    setStatus(null);
+    setShowKey(false);
+    actions.setSettings({ aiProvider: nextProv });
+  };
+
+  const testConnection = async () => {
     setTesting(true);
     setStatus(null);
     const res = await api.aiTest({
-      provider: settings.aiProvider,
-      apiKey: settings.apiKey.trim(),
-      model: settings.aiModel,
+      provider: providerId,
+      apiKey: currentKey.trim(),
+      model: currentModel.trim(),
+      baseUrl: ollamaUrl.trim(),
     });
-    setStatus(res.ok ? { ok: true, msg: t('keyOk') } : { ok: false, msg: t('keyBad', { msg: String(res.error).slice(0, 160) }) });
+    if (res?.ok) {
+      if (isOllama) {
+        if (Array.isArray(res.models)) {
+          setLiveModels((prev) => ({ ...prev, ollama: res.models }));
+          if (!currentModel && res.models.length > 0) {
+            actions.setProviderModel('ollama', res.models[0].id);
+          }
+        }
+        const n = res.count ?? res.models?.length ?? 0;
+        setStatus({ ok: true, msg: n > 0 ? t('ollamaOk', { n }) : t('ollamaNoModels') });
+      } else {
+        setStatus({ ok: true, msg: t('keyOk') });
+      }
+    } else {
+      setStatus({ ok: false, msg: t('keyBad', { msg: String(res?.error || 'Error').slice(0, 160) }) });
+    }
     setTesting(false);
   };
+
+  const selectedModelMeta = modelsForProvider.find((m) => m.id === currentModel);
+  const isSelectedPdf = selectedModelMeta ? selectedModelMeta.capability === 'pdf' : providerId === 'gemini';
 
   return (
     <div className="space-y-5">
@@ -94,54 +165,100 @@ export function SettingsPanel() {
           <div>
             <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('provider')}</label>
             <select
-              value={settings.aiProvider}
-              onChange={(e) => actions.setSettings({ aiProvider: e.target.value, aiModel: '' })}
+              value={providerId}
+              onChange={(e) => handleProviderChange(e.target.value)}
               className={inputCls}
             >
-              <option value="gemini">Google Gemini</option>
-              <option value="openai">OpenAI</option>
+              {PROVIDERS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name || (lang === 'tr' ? p.nameTr : p.nameEn)}
+                </option>
+              ))}
             </select>
           </div>
           <div>
-            <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('modelOpt')}</label>
-            <input
-              value={settings.aiModel}
-              onChange={(e) => actions.setSettings({ aiModel: e.target.value })}
-              placeholder={t('defaultModel', { m: DEFAULT_MODELS[settings.aiProvider] })}
-              className={inputCls}
+            <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('modelLabel')}</label>
+            <ModelSelector
+              providerId={providerId}
+              models={modelsForProvider}
+              value={currentModel}
+              onChange={(m) => {
+                setStatus(null);
+                actions.setProviderModel(providerId, m);
+              }}
+              onRefresh={() => refreshModels({ silent: false })}
+              refreshing={refreshing}
             />
           </div>
         </div>
-        <div>
-          <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('apiKey')}</label>
-          <div className="flex gap-2">
+
+        {/* Helpful capability & free-tier hint */}
+        <p className={`-mt-1 text-xs ${c.sub}`}>
+          {isSelectedPdf ? t('providerPdfNote') : t('providerTextNote')}
+          {providerId === 'gemini' ? ` ${t('geminiFreeNote')}` : ''}
+        </p>
+
+        {/* Ollama Base URL (no API key) vs Per-Provider API Key */}
+        {isOllama ? (
+          <div>
+            <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('baseUrl')}</label>
             <input
-              type={showKey ? 'text' : 'password'}
-              value={settings.apiKey}
+              value={ollamaUrl}
               onChange={(e) => {
                 setStatus(null);
-                actions.setSettings({ apiKey: e.target.value });
+                actions.setSettings({ ollamaBaseUrl: e.target.value });
               }}
-              placeholder={settings.aiProvider === 'gemini' ? 'AIza…' : 'sk-…'}
+              placeholder="http://localhost:11434"
               autoComplete="off"
               spellCheck={false}
               className={inputCls}
             />
-            <button
-              onClick={() => setShowKey((s) => !s)}
-              title={showKey ? t('hide') : t('show')}
-              className={`flex-none rounded-xl border px-3 ${c.outlineBtn}`}
-            >
-              <IconEye size={17} />
-            </button>
+            <p className={`mt-1.5 text-xs ${c.sub}`}>{t('ollamaHint')}</p>
           </div>
-        </div>
+        ) : (
+          <div>
+            <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('apiKey')}</label>
+            <div className="flex gap-2">
+              <input
+                type={showKey ? 'text' : 'password'}
+                value={currentKey}
+                onChange={(e) => {
+                  setStatus(null);
+                  actions.setProviderKey(providerId, e.target.value);
+                }}
+                placeholder={meta.keyPlaceholder || '…'}
+                autoComplete="off"
+                spellCheck={false}
+                className={inputCls}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((s) => !s)}
+                title={showKey ? t('hide') : t('show')}
+                className={`flex-none rounded-xl border px-3 ${c.outlineBtn}`}
+              >
+                <IconEye size={17} />
+              </button>
+            </div>
+            {meta.keyUrl && (
+              <button
+                type="button"
+                onClick={() => api.openExternal?.(meta.keyUrl)}
+                className={`mt-1.5 inline-flex items-center gap-1 text-xs font-medium hover:underline ${c.primaryText}`}
+              >
+                {meta.hasFreeTier ? t('getFreeKey') : t('getPaidKey')}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
-          <Btn kind="outline" onClick={testKey} disabled={!aiEnabled || testing}>
-            {testing ? t('loading') : t('testKey')}
+          <Btn kind="outline" onClick={testConnection} disabled={!aiEnabled || testing}>
+            {testing ? t('loading') : isOllama ? t('testConnection') : t('testKey')}
           </Btn>
           {status && <span className={`text-sm ${status.ok ? c.correctText : c.wrongText}`}>{status.msg}</span>}
         </div>
+
         <div>
           <div className={`mb-2 text-xs font-medium ${c.sub}`}>{t('defaultParse')}</div>
           <Seg
