@@ -1,0 +1,85 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+input,
+textarea,
+.selectable {
+  user-select: text;
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Scrollbars – explicit HEX values per theme */
+.theme-dark ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.theme-dark ::-webkit-scrollbar-thumb {
+  background: #3c4043;
+  border-radius: 8px;
+  border: 2px solid #131314;
+}
+.theme-dark ::-webkit-scrollbar-thumb:hover {
+  background: #5f6368;
+}
+.theme-dark ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.theme-light ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.theme-light ::-webkit-scrollbar-thumb {
+  background: #c4c7c5;
+  border-radius: 8px;
+  border: 2px solid #f8f9fa;
+}
+.theme-light ::-webkit-scrollbar-thumb:hover {
+  background: #9aa0a6;
+}
+.theme-light ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.pop {
+  animation: pop 0.16s ease-out;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}

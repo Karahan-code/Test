@@ -1,0 +1,83 @@
+{
+  "name": "test-quiz-app",
+  "productName": "Test",
+  "version": "1.0.0",
+  "description": "Test - turn PDFs into interactive quizzes and exams",
+  "author": "Onur",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k -n vite,electron \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 node scripts/run-electron.cjs .\"",
+    "build": "vite build",
+    "start": "vite build && node scripts/run-electron.cjs .",
+    "sample-pdf": "node scripts/run-electron.cjs scripts/make-sample-pdf.cjs",
+    "icons": "node scripts/make-icons.mjs",
+    "test:parser": "node scripts/test-parser.cjs",
+    "pack": "npm run icons && vite build && electron-builder --dir",
+    "dist": "npm run icons && vite build && electron-builder --win nsis",
+    "dist:portable": "npm run icons && vite build && electron-builder --win portable",
+    "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1"
+  },
+  "dependencies": {
+    "pdfjs-dist": "4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "rcedit": "^5.0.2",
+    "sharp": "^0.33.5",
+    "tailwindcss": "^3.4.17",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.onur.test.quizapp",
+    "productName": "Test",
+    "copyright": "Copyright © 2026 Onur",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "afterPack": "scripts/after-pack.cjs",
+    "asarUnpack": [
+      "node_modules/pdfjs-dist/**",
+      "build/icon.*"
+    ],
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Test",
+      "runAfterFinish": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Test-Portable-${version}.exe"
+    }
+  }
+}
