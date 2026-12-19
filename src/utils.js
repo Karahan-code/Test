@@ -60,6 +60,37 @@ export function countSubtreeTests(folders, tests, folderId) {
   return tests.filter((t) => t.folderId && ids.has(t.folderId)).length;
 }
 
+/** Fisher-Yates shuffle (returns a new shuffled array). */
+export function shuffleArray(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Safely shuffles a question's options while remapping `correct` and keeping each option's
+ * individual explanation bound 1:1 with its option text.
+ */
+export function shuffleQuestionOptions(question) {
+  if (!question?.options?.length) return question;
+  const tagged = question.options.map((o) => ({
+    text: o.text,
+    explanation: o.explanation || '',
+    wasCorrect: o.key === question.correct,
+  }));
+  const shuffled = shuffleArray(tagged);
+  let nextCorrect = null;
+  const options = shuffled.map((item, idx) => {
+    const key = LETTERS[idx] || String.fromCharCode(65 + idx);
+    if (item.wasCorrect) nextCorrect = key;
+    return { key, text: item.text, explanation: item.explanation };
+  });
+  return { ...question, options, correct: nextCorrect };
+}
+
 /**
  * Dynamic scoring formula:
  *  - If penaltyRule > 0: Net = Correct - (Wrong / penaltyRule)
@@ -95,54 +126,86 @@ export function computeScore(questions, answers, scoring = {}) {
   };
 }
 
+const PUA_BULLET_RE = /[\uE000-\uF8FF\uFFFD\u25AA\u25AB\u25A0\u25A1\u25CF\u25CB\u25E6\u25FE\u25FD\u2022\u2023\u2043\u2219\u25B8\u25B9]/g;
+
 /**
  * Formats a question stem for line-by-line display of Roman itemized lists (I., II., III., IV.)
- * and clean paragraph separation before the final question sentence.
+ * and bulleted lists (• ...), with strictly case-sensitive Turkish prompt transitions so
+ * continuous sentences before lowercase "aşağıdakilerden hangisidir?" are NEVER split.
  */
 export function formatStemForDisplay(rawStem) {
   if (!rawStem) return '';
   let s = String(rawStem)
     .normalize('NFC')
     .replace(/\r\n?/g, '\n')
+    .replace(PUA_BULLET_RE, '• ')
     .replace(/[ \t]+/g, ' ')
     .replace(/ *\n */g, '\n')
+    .replace(/•[ \t]*/g, '• ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
+  // Put every inline bullet item on its own line
+  s = s.replace(/([^\n])\s*(•\s+)/g, '$1\n• ');
+
+  // 1. If the stem contains "I. ..." (Roman itemized statements), split inline II./III./IV./V./VI. onto new lines
   if (/(?:^|\n|\s)I\.\s+\S/.test(s)) {
     s = s.replace(/([^\n])\s+(II|III|IV|V|VI)\.\s+(?=[A-ZÇĞİÖŞÜa-zçğıöşü0-9"“'‘])/g, '$1\n$2. ');
     s = s.replace(/([.:])\s+(I\.\s+(?=[A-ZÇĞİÖŞÜa-zçğıöşü]))/g, '$1\n$2');
   }
 
+  // 2. Separate trailing question sentence on the last Roman (when 2+ Roman items exist) or bullet item line
   const lines = s.split('\n');
-  let lastRomanIdx = -1;
+  const romanCount = lines.filter((l) => /^(?:I|II|III|IV|V|VI)\.\s+/.test(l)).length;
+  let lastItemIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (/^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[i])) lastRomanIdx = i;
+    if ((romanCount >= 2 && /^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[i])) || /^•\s+/.test(lines[i])) {
+      lastItemIdx = i;
+    }
   }
-  if (lastRomanIdx >= 0) {
-    const ln = lines[lastRomanIdx];
+  if (lastItemIdx >= 0) {
+    const ln = lines[lastItemIdx];
     const m = ln.match(
-      /^((?:I|II|III|IV|V|VI)\.\s+.+?[.!?:])\s+([A-ZÇĞİÖŞÜ][^\n]*(?:yukar[ıi]da|hangisi|hangileri|do[ğg]rudur|yanl[ıi][şs]t[ıi]r|a[şs]a[ğg][ıi]dakilerden|\?)\s*)$/i
+      /^((?:(?:I|II|III|IV|V|VI)\.\s+|•\s+).+?[.!?:”"])\s+([A-ZÇĞİÖŞÜ][^\n]*(?:yukar[ıi]da|hangisi|hangileri|do[ğg]rudur|yanl[ıi][şs]t[ıi]r|a[şs]a[ğg][ıi]dakilerden|\?)\s*)$/
     );
     if (m) {
-      lines.splice(lastRomanIdx, 1, m[1].trim(), '', m[2].trim());
+      lines.splice(lastItemIdx, 1, m[1].trim(), '', m[2].trim());
       s = lines.join('\n');
     } else if (
-      lastRomanIdx + 1 < lines.length &&
-      lines[lastRomanIdx + 1].trim() !== '' &&
-      !/^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[lastRomanIdx + 1])
+      lastItemIdx + 1 < lines.length &&
+      lines[lastItemIdx + 1].trim() !== '' &&
+      !/^(?:(?:I|II|III|IV|V|VI)\.\s+|•\s+)/.test(lines[lastItemIdx + 1])
     ) {
-      lines.splice(lastRomanIdx + 1, 0, '');
+      lines.splice(lastItemIdx + 1, 0, '');
       s = lines.join('\n');
     }
   }
 
+  // 3. Strictly CASE-SENSITIVE capitalized Turkish prompt transitions (NEVER lowercase "aşağıdakilerden")
+  //    AND ONLY when immediately preceded by terminal punctuation (. ? ! : ” ") or an itemized line.
   const capTransition =
-    '(?:Yukar[ıi]dakilerden|Yukar[ıi]da\\s+verilen(?:lere)?|Yukar[ıi]daki\\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada)|Buna\\s+g[öo]re,|Bu\\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere)\\s+g[öo]re)';
-  s = s.replace(new RegExp(`([.?!:])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
-  s = s.replace(new RegExp(`([^\\n])\\n(${capTransition})`, 'g'), '$1\n\n$2');
+    '(?:Yukar[ıi]dakilerden|Yukar[ıi]da(?:\\s+verilen(?:lere)?)?|Yukar[ıi]daki(?:\\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada))?|Buna\\s+g[öo]re|Bu\\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere|geli[şs]melere)\\s+g[öo]re|A[şs]a[ğg][ıi]dakilerden)';
+  s = s.replace(new RegExp(`([.?!:”"])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
+  s = s.replace(new RegExp(`([.?!:”"])\\n(${capTransition})`, 'g'), '$1\n\n$2');
 
   return s.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Detects structural/OCR issues on a question (used for Import Review issue filter bar). */
+export function getQuestionIssues(q, expectedMinOpts = 4) {
+  const issues = [];
+  if (!q) return ['empty_stem'];
+  const stem = String(q.text || '').trim();
+  if (!stem || stem.length < 3) issues.push('empty_stem');
+  const opts = Array.isArray(q.options) ? q.options : [];
+  if (opts.length < Math.min(4, expectedMinOpts)) issues.push('few_options');
+  if (!q.hasImage && opts.some((o) => !String(o.text || '').trim())) issues.push('missing_option_slot');
+  if (/(?:^|\s)[B-E]\)\s+\S/.test(stem) && /(?:^|\s)[C-E]\)\s+\S/.test(stem)) {
+    issues.push('inline_options_in_stem');
+  }
+  if (!q.correct || !opts.some((o) => o.key === q.correct)) issues.push('missing_correct');
+  if (q.possibleOcrError) issues.push('garbled_text');
+  return issues;
 }
 
 export const fmt2 = (n) => (Math.round(n * 100) / 100).toFixed(2);
@@ -195,6 +258,7 @@ export const blankQuestion = () => ({
   correct: null,
   hint: '',
   explanation: '',
+  starred: false,
 });
 
 export const isQuestionValid = (q) =>
@@ -219,6 +283,7 @@ export function cleanQuestion(q) {
     hint: (q.hint || '').trim(),
     explanation: (q.explanation || '').trim(),
     flagged: !!q.flagged,
+    starred: !!q.starred,
     hasImage: !!q.hasImage,
     possibleOcrError: !!q.possibleOcrError,
   };
@@ -233,6 +298,7 @@ export function sampleQuestions(lang) {
     correct,
     hint,
     explanation,
+    starred: false,
   });
   return tr
     ? [

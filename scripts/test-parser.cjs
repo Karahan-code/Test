@@ -396,6 +396,78 @@ const flatSetup =
 assert.ok(formatQuestionStem(flatSetup).includes('\n\nYukarıdaki cümlede'), 'setup + prompt gap');
 
 // ---------------------------------------------------------------------------
+// 3b. v1.5.0 Accuracy & Formatting Tests
+// ---------------------------------------------------------------------------
+// 1. Mid-sentence lowercase "aşağıdakilerden hangisidir?" must NEVER be split!
+const singleSentence =
+  'Osmanlı İmparatorluğu döneminde III. Selim tarafından kurulan Nizam-ı Cedid ordusunun finansmanı için oluşturulan hazine aşağıdakilerden hangisidir?';
+const formattedSingle = formatQuestionStem(singleSentence);
+assert.strictEqual(
+  formattedSingle.includes('\n'),
+  false,
+  `must NOT split mid-sentence before lowercase aşağıdakilerden: ${JSON.stringify(formattedSingle)}`
+);
+
+// Capitalized transition after terminal punctuation SHOULD split into a new paragraph
+const twoSentence =
+  'III. Selim döneminde birçok ıslahat yapılmıştır. Aşağıdakilerden hangisi bu döneme ait değildir?';
+assert.strictEqual(
+  formatQuestionStem(twoSentence),
+  'III. Selim döneminde birçok ıslahat yapılmıştır.\n\nAşağıdakilerden hangisi bu döneme ait değildir?',
+  'capitalized transition after period creates paragraph gap'
+);
+
+// 2. Private-Use bullet glyphs (\uF0B7, \uF0A7, \uE001, ▪, \uFFFD) normalized to "• " on separate lines
+const puaStem =
+  'Bir sistemin temel özellikleri:\n\uF0B7 Hızlı çalışır \uF0A7 Güvenlidir ▪ Ölçeklenebilir.\nYukarıdakilerden hangileri doğrudur?';
+const formattedPua = formatQuestionStem(puaStem);
+assert.ok(formattedPua.includes('\n• Hızlı çalışır\n• Güvenlidir\n• Ölçeklenebilir.\n\nYukarıdakilerden'), `PUA bullets formatted cleanly: ${formattedPua}`);
+
+// 3. Missing Option A) recovery: B)-E) MUST still extract into option cards instead of trapped inside stem!
+const missingAText = `1. Hangi protokol güvenlidir?
+B) HTTP
+C) HTTPS
+D) FTP
+E) Telnet`;
+const rMissingA = parseText(missingAText);
+assert.strictEqual(rMissingA.questions.length, 1);
+assert.strictEqual(rMissingA.questions[0].options.length, 5, 'missing A inserts placeholder A + preserves B..E');
+assert.strictEqual(rMissingA.questions[0].options[0].key, 'A');
+assert.strictEqual(rMissingA.questions[0].options[0].text, '');
+assert.strictEqual(rMissingA.questions[0].options[1].text, 'HTTP');
+assert.strictEqual(rMissingA.questions[0].options[2].text, 'HTTPS');
+assert.strictEqual(rMissingA.questions[0].options[4].text, 'Telnet');
+assert.strictEqual(rMissingA.questions[0].text.includes('B)'), false, 'B) must not be trapped in stem');
+
+// 4. Dynamic footer cutoff: option E at y=50 right above copyright footer at y=36 MUST NOT be clipped!
+const bottomOptPage = {
+  pageNum: 1,
+  pageWidth: W,
+  pageHeight: H,
+  hasImages: false,
+  rawItems: [
+    item('Anadolu Üniversitesi tarafından hazırlanmış olan bu testlerin her hakkı saklıdır.', 30, 34, { fontSize: 7.5, width: 520 }),
+    item('1', W / 2, 18, { fontSize: 9, width: 10 }),
+    item('1.', 54, 150, { width: 14 }),
+    item('Aşağıdakilerden hangisi bir tarayıcıdır?', 72, 150, { width: 200 }),
+    item('A)', 76, 128, { width: 12 }),
+    item('Linux', 92, 128, { width: 40 }),
+    item('B)', 76, 110, { width: 12 }),
+    item('Apache', 92, 110, { width: 45 }),
+    item('C)', 76, 92, { width: 12 }),
+    item('MySQL', 92, 92, { width: 45 }),
+    item('D)', 76, 72, { width: 12 }),
+    item('Node.js', 92, 72, { width: 45 }),
+    item('E)', 76, 52, { width: 12 }),
+    item('Firefox', 92, 52, { width: 45 }),
+  ],
+};
+const rBottom = parseStructuredPages([bottomOptPage], 'FooterTest');
+assert.strictEqual(rBottom.questions.length, 1);
+assert.strictEqual(rBottom.questions[0].options.length, 5, 'option E at y=52 above y=34 copyright must NOT be clipped');
+assert.strictEqual(rBottom.questions[0].options[4].text, 'Firefox');
+
+// ---------------------------------------------------------------------------
 // 4. Real PDF binary tests via MuPDF WASM
 // ---------------------------------------------------------------------------
 (async () => {

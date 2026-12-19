@@ -1113,9 +1113,139 @@ async function parsePdfWithAI(ai, { buffer, fileName, extractLocal, renderPagesT
   return res;
 }
 
+const REPAIR_SYSTEM = `You repair specific broken multiple-choice exam questions from the attached PDF pages or text.
+Extract ONLY the requested question numbers accurately in the EXACT original language (e.g. Turkish/English).
+- Recover missing option A) or options near bottom margins.
+- Separate options A–E cleanly from the question stem.
+- Normalize bullet symbols to "• " on separate lines and preserve I./II./III. line breaks.
+- Never split mid-sentence before lowercase "aşağıdakilerden hangisidir?".
+- If an option or stem relies on an icon/image, set "hasImage": true.
+Return ONLY valid JSON:
+{"questions": [{"number": 11, "text": "string", "options": [{"key": "A", "text": "string"}], "correct": null, "hasImage": false}]}`;
+
+/**
+ * Pass 2 Targeted Smart AI Repair:
+ * Sends ONLY the affected PDF page(s) (or broken text blocks for text-only providers)
+ * to repair specific flagged questions rapidly with near-100% accuracy.
+ */
+async function repairBrokenQuestionsWithAI(ai, { buffer, broken, rawPages = [], renderPagesToPng, signal } = {}) {
+  if (!Array.isArray(broken) || !broken.length) return {};
+  const provider = normalizeProvider(ai);
+  const model = str(ai.model) || DEFAULT_MODELS[provider];
+  const pdfCapable = isPdfCapableModel(provider, model);
+  const repaired = {};
+
+  const wantedNums = [...new Set(broken.map((b) => b.question.number))];
+  const pageIndices = new Set();
+  for (const b of broken) {
+    for (const pn of b.question._sourcePages || []) {
+      if (pn >= 1) pageIndices.add(pn - 1);
+    }
+  }
+  const sortedPages = [...pageIndices].sort((a, b) => a - b);
+
+  if (pdfCapable && buffer && sortedPages.length > 0) {
+    // Process affected pages in compact chunks of up to 4 pages
+    const mupdf = await loadMupdf();
+    const src = mupdf.Document.openDocument(buffer, 'application/pdf').asPDF();
+    const totalPages = src.countPages();
+    try {
+      for (let i = 0; i < sortedPages.length; i += 4) {
+        if (signal?.aborted) throw new Error('Cancelled');
+        const chunkPages = sortedPages.slice(i, i + 4).filter((p) => p >= 0 && p < totalPages);
+        if (!chunkPages.length) continue;
+        const dst = new mupdf.PDFDocument();
+        let miniBuf;
+        try {
+          for (const p of chunkPages) dst.graftPage(-1, src, p);
+          miniBuf = Buffer.from(dst.saveToBuffer('compress').asUint8Array());
+        } finally {
+          dst.destroy();
+        }
+
+        const chunkPageNums = new Set(chunkPages.map((p) => p + 1));
+        const chunkNums = broken
+          .filter((b) => (b.question._sourcePages || []).some((pn) => chunkPageNums.has(pn)))
+          .map((b) => b.question.number);
+        const targetNums = chunkNums.length ? [...new Set(chunkNums)] : wantedNums;
+
+        const prompt = `Repair ONLY these question numbers from the attached PDF pages: ${targetNums.join(', ')}. Return strict JSON with their complete stem and options A–E.`;
+        let res;
+        if (provider === 'gemini') {
+          res = await callGemini(
+            ai,
+            REPAIR_SYSTEM,
+            [
+              { inlineData: { mimeType: 'application/pdf', data: miniBuf.toString('base64') } },
+              { text: prompt },
+            ],
+            { maxOutputTokens: 16384, temperature: 0.1, signal }
+          );
+        } else {
+          try {
+            res = await callOpenAICompat(
+              ai,
+              provider,
+              REPAIR_SYSTEM,
+              [
+                {
+                  type: 'file',
+                  file: { filename: 'repair.pdf', file_data: `data:application/pdf;base64,${miniBuf.toString('base64')}` },
+                },
+                { type: 'text', text: prompt },
+              ],
+              { maxTokens: 8192, temperature: 0.1, signal }
+            );
+          } catch (err) {
+            if (typeof renderPagesToPng === 'function' && err.status >= 400 && err.status < 500) {
+              const pngs = await renderPagesToPng(miniBuf);
+              res = await callOpenAICompat(
+                ai,
+                provider,
+                REPAIR_SYSTEM,
+                [{ type: 'text', text: prompt }, ...pngs.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } }))],
+                { maxTokens: 8192, temperature: 0.1, signal }
+              );
+            } else {
+              throw err;
+            }
+          }
+        }
+        const parsed = normalizeBookletsResponse(parseJson(res.text, res.status), 'Repair');
+        for (const q of parsed.questions) {
+          repaired[q.number] = q;
+        }
+      }
+    } finally {
+      src.destroy();
+    }
+    return repaired;
+  }
+
+  // Text-only provider targeted repair
+  const payload = broken.slice(0, 12).map((b) => ({
+    number: b.question.number,
+    issues: b.issues,
+    rawBlock: b.question._rawBlock || b.question.text,
+    currentOptions: b.question.options,
+  }));
+  const { text, status } = await callLLM(
+    ai,
+    REPAIR_SYSTEM,
+    `Repair these broken questions cleanly into complete stems and options A–E:\n${JSON.stringify(payload)}`,
+    { maxTokens: 8192, temperature: 0.1, signal }
+  );
+  const parsed = normalizeBookletsResponse(parseJson(text, status), 'Repair');
+  for (const q of parsed.questions) {
+    repaired[q.number] = q;
+  }
+  return repaired;
+}
+
 module.exports = {
   parsePdfWithAI,
   enrichQuestions,
+  repairBrokenQuestionsWithAI,
   callLLM,
   listProviderModels,
   testProviderConnection,

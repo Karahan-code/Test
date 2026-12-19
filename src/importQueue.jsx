@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './i18n';
+import { playComplete } from './sound';
 import { uid } from './utils';
 
 const ImportQueueContext = createContext(null);
@@ -120,6 +121,7 @@ export function ImportQueueProvider({ children }) {
           setJobs((prev) =>
             prev.map((j) => (j.id === jobId ? { ...j, status: 'ready', result: res } : j))
           );
+          playComplete();
           toast(t('importReadyToast', { name: res.title || file.name.replace(/\.pdf$/i, '') }));
         } catch (err) {
           if (!jobsRef.current.some((j) => j.id === jobId)) return;
@@ -181,6 +183,7 @@ export function ImportQueueProvider({ children }) {
             return;
           }
           actions.mergeEnrichedQuestions(test.id, res.items || [], { overwrite });
+          playComplete();
           toast(t('aiEnrichFinished', { name: test.name, n: (res.items || []).length }));
         } catch (err) {
           if (enrichRef.current[test.id]?.jobId === jobId) {

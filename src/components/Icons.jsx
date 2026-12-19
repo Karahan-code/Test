@@ -42,6 +42,12 @@ export const IconFile = make(
     <path d="M14 3v5h5M9 13h6M9 17h6" />
   </>
 );
+export const IconFileText = make(
+  <>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <path d="M14 2v6h6M8 13h8M8 17h6M8 9h2" />
+  </>
+);
 export const IconPlus = make(<path d="M12 5v14M5 12h14" />);
 export const IconSearch = make(
   <>
@@ -54,6 +60,7 @@ export const IconTrash = make(
 );
 export const IconPencil = make(<path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z" />);
 export const IconUpload = make(<path d="M12 16V4M7 9l5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />);
+export const IconDownload = make(<path d="M12 4v12M7 11l5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />);
 export const IconSettings = make(
   <>
     <circle cx="12" cy="12" r="3" />
@@ -141,6 +148,65 @@ export const IconTable = make(
 export const IconSort = make(
   <>
     <path d="M3 7h12M3 12h8M3 17h4M17 5v14M14 16l3 3 3-3" />
+  </>
+);
+export const IconStar = make(
+  <path d="m12 2.8 2.8 5.7 6.3.9-4.5 4.4 1.1 6.2L12 17l-5.7 3 1.1-6.2-4.5-4.4 6.3-.9z" />
+);
+export const IconStarFilled = make(
+  <path fill="currentColor" d="m12 2.8 2.8 5.7 6.3.9-4.5 4.4 1.1 6.2L12 17l-5.7 3 1.1-6.2-4.5-4.4 6.3-.9z" />
+);
+export const IconAlertCircle = make(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 8v4M12 16h.01" />
+  </>
+);
+export const IconBarChart = make(
+  <>
+    <path d="M4 20h16M7 16v-5M12 16V6M17 16v-8" />
+  </>
+);
+export const IconShuffle = make(
+  <>
+    <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+  </>
+);
+export const IconVolume = make(
+  <>
+    <path d="M11 5 6 9H2v6h4l5 4z" />
+    <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
+  </>
+);
+export const IconVolumeMute = make(
+  <>
+    <path d="M11 5 6 9H2v6h4l5 4z" />
+    <path d="m22 9-6 6M16 9l6 6" />
+  </>
+);
+export const IconGridMap = make(
+  <>
+    <rect x="3" y="3" width="5" height="5" rx="1" />
+    <rect x="9.5" y="3" width="5" height="5" rx="1" />
+    <rect x="16" y="3" width="5" height="5" rx="1" />
+    <rect x="3" y="9.5" width="5" height="5" rx="1" />
+    <rect x="9.5" y="9.5" width="5" height="5" rx="1" />
+    <rect x="16" y="9.5" width="5" height="5" rx="1" />
+    <rect x="3" y="16" width="5" height="5" rx="1" />
+    <rect x="9.5" y="16" width="5" height="5" rx="1" />
+    <rect x="16" y="16" width="5" height="5" rx="1" />
+  </>
+);
+export const IconCopy = make(
+  <>
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </>
+);
+export const IconPackage = make(
+  <>
+    <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z" />
+    <path d="M12 12 20 7.5M12 12v9M12 12 4 7.5" />
   </>
 );
 

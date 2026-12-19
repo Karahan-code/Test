@@ -1,13 +1,16 @@
 import { useApp } from '../i18n';
 import { formatStemForDisplay } from '../utils';
 
+const ROMAN_ITEM_RE = /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-])\s+(.*)$/;
+const BULLET_OR_NUM_ITEM_RE = /^((?:\d{1,2})\s*[.)]|[•●▪▸\-–—])\s+(.*)$/;
 const ITEM_PREFIX_RE = /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-]|(?:\d{1,2})\s*[.)]|[•●▪▸\-–—])\s+(.*)$/;
 
 /**
  * Renders question stems with whitespace-pre-line and comfortable line height.
- * When a question contains itemized lines (I., II., III., IV., bullets, etc.)
+ * When a question contains itemized lines (2+ Roman items like I./II./III. or bullet items • ...)
  * followed by a final question prompt, displays the items cleanly stacked line-by-line
  * in normal weight and keeps the final question sentence bold below a subtle gap.
+ * Single-line historical names like "III. Selim dönemi..." stay normal bold headings!
  */
 export function QuestionStem({ text, flagged, flagIcon }) {
   const { c } = useApp();
@@ -17,7 +20,11 @@ export function QuestionStem({ text, flagged, flagIcon }) {
     .map((p) => p.trim())
     .filter(Boolean);
 
-  const hasItemizedLines = formatted.split('\n').some((ln) => ITEM_PREFIX_RE.test(ln.trim()));
+  const allLines = formatted.split('\n').map((ln) => ln.trim()).filter(Boolean);
+  const romanLineCount = allLines.filter((ln) => ROMAN_ITEM_RE.test(ln)).length;
+  const hasBulletOrNumItems = allLines.some((ln) => BULLET_OR_NUM_ITEM_RE.test(ln));
+  const hasItemizedLines = romanLineCount >= 2 || hasBulletOrNumItems;
+  const isItemLine = (ln) => (romanLineCount >= 2 && ROMAN_ITEM_RE.test(ln)) || BULLET_OR_NUM_ITEM_RE.test(ln);
 
   // Single simple paragraph with no itemized list
   if (!hasItemizedLines && paragraphs.length <= 1) {
@@ -35,7 +42,7 @@ export function QuestionStem({ text, flagged, flagIcon }) {
       {paragraphs.map((para, pIdx) => {
         const isLast = pIdx === paragraphs.length - 1;
         const lines = para.split('\n').map((l) => l.trim()).filter(Boolean);
-        const allItems = lines.length >= 1 && lines.every((l) => ITEM_PREFIX_RE.test(l));
+        const allItems = lines.length >= 1 && lines.every((l) => isItemLine(l));
 
         if (allItems) {
           return (
@@ -62,11 +69,11 @@ export function QuestionStem({ text, flagged, flagIcon }) {
         }
 
         // Mixed paragraph containing some itemized lines
-        if (lines.some((l) => ITEM_PREFIX_RE.test(l))) {
+        if (lines.some((l) => isItemLine(l))) {
           return (
             <div key={pIdx} className="space-y-1.5 text-[17px] leading-relaxed">
               {lines.map((ln, lIdx) => {
-                const m = ln.match(ITEM_PREFIX_RE);
+                const m = isItemLine(ln) ? ln.match(ITEM_PREFIX_RE) : null;
                 if (m) {
                   return (
                     <div key={lIdx} className="flex items-baseline gap-2.5 font-normal">

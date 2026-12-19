@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../i18n';
 import { useImportQueue } from '../importQueue';
 import { Btn, TopControls } from '../components/ui';
 import { QuestionsEditor } from '../components/QuestionEditor';
-import { IconUpload, IconSparkles, IconArrowLeft, IconRefresh } from '../components/Icons';
-import { cleanQuestion, getFolderAncestors, isQuestionValid, uid } from '../utils';
+import { ManualTextImportModal } from '../components/ManualTextImportModal';
+import { IconAlertCircle, IconArrowLeft, IconArrowRight, IconFileText, IconRefresh, IconSparkles, IconUpload } from '../components/Icons';
+import { cleanQuestion, getFolderAncestors, getQuestionIssues, isQuestionValid, LETTERS, uid } from '../utils';
+import { playClick } from '../sound';
 
 function hydrateQuestions(list) {
   return (list || []).map((q) => ({
@@ -37,6 +39,10 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
   const [activeIdx, setActiveIdx] = useState(0);
   const [notice, setNotice] = useState('');
   const [hover, setHover] = useState(false);
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const [issueCursor, setIssueCursor] = useState(-1);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
+  const [textImportOpen, setTextImportOpen] = useState(false);
   const fileRef = useRef(null);
 
   // Hydrate preview directly from a completed background job (instant, non-blocking)
@@ -70,6 +76,54 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
   const activeBooklet = booklets[activeIdx] || { label: '', questions: [], warnings: [], hasKey: false };
   const questions = activeBooklet.questions || [];
   const warnings = activeBooklet.warnings || [];
+
+  const expectedMinOpts = useMemo(() => {
+    const c4 = questions.filter((q) => (q.options?.length || 0) >= 4).length;
+    return c4 >= Math.ceil(questions.length * 0.5) ? 4 : 2;
+  }, [questions]);
+
+  const issueIndices = useMemo(() => {
+    const idxs = [];
+    questions.forEach((q, i) => {
+      if (getQuestionIssues(q, expectedMinOpts).length > 0) idxs.push(i);
+    });
+    return idxs;
+  }, [questions, expectedMinOpts]);
+
+  const jumpToNextIssue = () => {
+    if (!issueIndices.length) return;
+    playClick();
+    const nextPos = (issueCursor + 1) % issueIndices.length;
+    const targetIdx = issueIndices[nextPos];
+    setIssueCursor(nextPos);
+    setHighlightedIdx(targetIdx);
+    requestAnimationFrame(() => {
+      document.getElementById(`q-edit-${targetIdx}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    setTimeout(() => setHighlightedIdx((cur) => (cur === targetIdx ? -1 : cur)), 2000);
+  };
+
+  const applyManualText = (items, { overwrite = false } = {}) => {
+    const byId = new Map((items || []).map((it) => [String(it.id), it]));
+    setQuestions((prev) =>
+      prev.map((q) => {
+        const it = byId.get(String(q.id));
+        if (!it) return q;
+        const n = { ...q, options: q.options.map((o) => ({ ...o })) };
+        if ((overwrite || !n.hint) && it.hint) n.hint = it.hint;
+        if ((overwrite || !n.explanation) && it.explanation) n.explanation = it.explanation;
+        if (!n.correct && it.correct && LETTERS.includes(it.correct) && n.options.some((o) => o.key === it.correct)) {
+          n.correct = it.correct;
+        }
+        n.options.forEach((o) => {
+          if ((overwrite || !o.explanation) && it.options?.[o.key]) {
+            o.explanation = String(it.options[o.key]);
+          }
+        });
+        return n;
+      })
+    );
+  };
 
   const setQuestions = (nextQs) => {
     setBooklets((prev) =>
@@ -308,15 +362,64 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
             </div>
           ))}
 
+          {/* Issue Filter Bar when structural/OCR/key issues remain */}
+          {issueIndices.length > 0 && (
+            <div className={`flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-4 py-3 ${c.warnBox}`}>
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <IconAlertCircle size={16} />
+                <span>{t('issuesFoundBar', { n: issueIndices.length })}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    setIssuesOnly((v) => !v);
+                  }}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                    issuesOnly ? c.primaryBtn : c.outlineBtn
+                  }`}
+                >
+                  {issuesOnly ? t('showAllQuestions') : t('showIssuesOnly')}
+                </button>
+                <button
+                  type="button"
+                  onClick={jumpToNextIssue}
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold ${c.outlineBtn}`}
+                >
+                  {t('nextIssue')} <IconArrowRight size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {aiEnabled && reviewJob?.file && reviewJob.result?.mode !== 'ai' && (
             <Btn kind="outline" onClick={reparseWithAi}>
               <IconRefresh size={15} /> {t('reparseWithAi')}
             </Btn>
           )}
 
-          <QuestionsEditor questions={questions} setQuestions={setQuestions} />
+          <QuestionsEditor
+            questions={questions}
+            setQuestions={setQuestions}
+            visibleIndices={issuesOnly && issueIndices.length > 0 ? issueIndices : null}
+            highlightedIdx={highlightedIdx}
+            extraActions={
+              <Btn kind="outline" onClick={() => setTextImportOpen(true)} disabled={!questions.length}>
+                <IconFileText size={15} /> {t('manualTextImportMenu')}
+              </Btn>
+            }
+          />
         </div>
       </div>
+      {textImportOpen && (
+        <ManualTextImportModal
+          title={name}
+          questions={questions}
+          onClose={() => setTextImportOpen(false)}
+          onApply={applyManualText}
+        />
+      )}
       <div className={`flex flex-wrap justify-end gap-3 border-t px-8 py-4 ${c.border} ${c.bg}`}>
         <Btn
           kind="outline"

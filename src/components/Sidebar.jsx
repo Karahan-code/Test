@@ -3,6 +3,8 @@ import { useApp } from '../i18n';
 import { useImportQueue } from '../importQueue';
 import { Menu } from './ui';
 import {
+  IconAlertCircle,
+  IconBarChart,
   IconChevron,
   IconDots,
   IconFile,
@@ -12,11 +14,13 @@ import {
   IconHome,
   IconSearch,
   IconSettings,
+  IconStar,
   IconUpload,
   IconX,
 } from './Icons';
 import { testMenuItems } from './testMenu';
 import { folderMenuItems } from './folderMenu';
+import { playClick } from '../sound';
 import { canMoveFolder, countSubtreeTests, DEFAULT_FOLDER_COLOR, getFolderAncestors } from '../utils';
 
 export function Sidebar({
@@ -26,6 +30,7 @@ export function Sidebar({
   setSearch,
   onImport,
   onSettings,
+  onNavigate,
   onTestAction,
   onFolderAction,
   onOpenJobs,
@@ -41,7 +46,7 @@ export function Sidebar({
 
   // Sync accordion path whenever user navigates into a folder from Dashboard / Breadcrumb
   useEffect(() => {
-    if (scope.type === 'folder' && scope.id) {
+    if (view === 'dashboard' && scope.type === 'folder' && scope.id) {
       const chain = getFolderAncestors(db.folders, scope.id);
       if (chain.length) {
         setOpenByParent((prev) => {
@@ -53,7 +58,21 @@ export function Sidebar({
         });
       }
     }
-  }, [scope.type, scope.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [view, scope.type, scope.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { starredCount, mistakeCount } = useMemo(() => {
+    let starred = 0;
+    let mistakes = 0;
+    const stats = db.questionStats || {};
+    for (const tst of db.tests) {
+      for (const qq of tst.questions || []) {
+        if (qq.starred) starred++;
+        const st = stats[qq.id];
+        if (st && st.wrongCount > 0 && !st.mastered) mistakes++;
+      }
+    }
+    return { starredCount: starred, mistakeCount: mistakes };
+  }, [db.tests, db.questionStats]);
 
   const q = search.trim().toLowerCase();
   const results = useMemo(
@@ -102,6 +121,7 @@ export function Sidebar({
   });
 
   const toggleFolder = (folder) => {
+    playClick();
     const pKey = folder.parentId || 'root';
     // Expanding a folder automatically collapses any open sibling at the same parent level
     setOpenByParent((prev) => ({
@@ -112,6 +132,7 @@ export function Sidebar({
   };
 
   const toggleUnfiled = () => {
+    playClick();
     setOpenByParent((prev) => ({
       ...prev,
       root: prev.root === 'unfiled' ? null : 'unfiled',
@@ -128,7 +149,10 @@ export function Sidebar({
         e.dataTransfer.effectAllowed = 'move';
       }}
       className={`group flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-3 pr-1.5 text-sm ${c.sideHover} ${c.text}`}
-      onClick={() => onTestAction('start', test)}
+      onClick={() => {
+        playClick();
+        onTestAction('start', test);
+      }}
       title={test.name}
     >
       <IconFile size={14} className={`flex-none ${c.sub}`} />
@@ -218,10 +242,53 @@ export function Sidebar({
   if (collapsed) {
     return (
       <aside className={`flex w-14 flex-none flex-col items-center gap-2 border-r py-3 ${c.sidebar} ${c.border}`}>
-        <RailBtn title={t('allTests')} active={view === 'dashboard' && scope.type === 'all'} onClick={() => setScope({ type: 'all' })}>
+        <RailBtn
+          title={t('home')}
+          active={view === 'dashboard' && scope.type === 'all'}
+          onClick={() => {
+            playClick();
+            setScope({ type: 'all' });
+          }}
+        >
           <IconHome size={18} />
         </RailBtn>
-        <RailBtn title={t('importPdf')} onClick={onImport}>
+        <RailBtn
+          title={t('starred')}
+          active={view === 'starred'}
+          onClick={() => {
+            playClick();
+            onNavigate?.('starred');
+          }}
+        >
+          <IconStar size={18} />
+        </RailBtn>
+        <RailBtn
+          title={t('mistakeBank')}
+          active={view === 'mistakes'}
+          onClick={() => {
+            playClick();
+            onNavigate?.('mistakes');
+          }}
+        >
+          <IconAlertCircle size={18} />
+        </RailBtn>
+        <RailBtn
+          title={t('statistics')}
+          active={view === 'stats'}
+          onClick={() => {
+            playClick();
+            onNavigate?.('stats');
+          }}
+        >
+          <IconBarChart size={18} />
+        </RailBtn>
+        <RailBtn
+          title={t('importPdf')}
+          onClick={() => {
+            playClick();
+            onImport();
+          }}
+        >
           <IconUpload size={18} />
         </RailBtn>
         <div className="flex-1" />
@@ -234,7 +301,10 @@ export function Sidebar({
                   ? t('aiRunningPill', { n: enrichCount })
                   : t('importReadyPill', { n: readyCount })
             }
-            onClick={onOpenJobs}
+            onClick={() => {
+              playClick();
+              onOpenJobs();
+            }}
           >
             <span className="relative flex items-center justify-center">
               <IconUpload size={17} className={activeBgJobs > 0 ? c.primaryText : c.correctText} />
@@ -248,7 +318,14 @@ export function Sidebar({
             </span>
           </RailBtn>
         )}
-        <RailBtn title={t('settings')} active={view === 'settings'} onClick={onSettings}>
+        <RailBtn
+          title={t('settings')}
+          active={view === 'settings'}
+          onClick={() => {
+            playClick();
+            onSettings();
+          }}
+        >
           <IconSettings size={18} />
         </RailBtn>
       </aside>
@@ -276,7 +353,10 @@ export function Sidebar({
           )}
         </div>
         <button
-          onClick={onImport}
+          onClick={() => {
+            playClick();
+            onImport();
+          }}
           className={`flex w-full items-center justify-center gap-2 rounded-xl py-2 text-sm font-medium ${c.primaryBtn}`}
         >
           <IconUpload size={16} /> {t('importPdf')}
@@ -291,26 +371,72 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            <button
-              {...dndHandlers('root', null)}
-              onClick={() => setScope({ type: 'all' })}
-              className={`mt-1 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
-                dragOver === 'root'
-                  ? `${c.sideActive} ring-1 ${c.primaryRing}`
-                  : view === 'dashboard' && scope.type === 'all'
-                    ? `${c.sideActive} ${c.primaryText}`
-                    : `${c.sideHover} ${c.text}`
-              }`}
-            >
-              <IconHome size={16} /> {t('home')}
-              <span className={`ml-auto text-xs font-normal ${c.sub}`}>{db.tests.length}</span>
-            </button>
+            <div className="mt-1 space-y-0.5">
+              <button
+                {...dndHandlers('root', null)}
+                onClick={() => {
+                  playClick();
+                  setScope({ type: 'all' });
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
+                  dragOver === 'root'
+                    ? `${c.sideActive} ring-1 ${c.primaryRing}`
+                    : view === 'dashboard' && scope.type === 'all'
+                      ? `${c.sideActive} ${c.primaryText}`
+                      : `${c.sideHover} ${c.text}`
+                }`}
+              >
+                <IconHome size={16} /> {t('home')}
+                <span className={`ml-auto text-xs font-normal ${c.sub}`}>{db.tests.length}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  playClick();
+                  onNavigate?.('starred');
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
+                  view === 'starred' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
+                }`}
+              >
+                <IconStar size={16} /> {t('starred')}
+                <span className={`ml-auto text-xs font-normal ${c.sub}`}>{starredCount}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  playClick();
+                  onNavigate?.('mistakes');
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
+                  view === 'mistakes' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
+                }`}
+              >
+                <IconAlertCircle size={16} /> {t('mistakeBank')}
+                <span className={`ml-auto text-xs font-normal ${c.sub}`}>{mistakeCount}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  playClick();
+                  onNavigate?.('stats');
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
+                  view === 'stats' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
+                }`}
+              >
+                <IconBarChart size={16} /> {t('statistics')}
+              </button>
+            </div>
 
             <div className="mb-1 mt-4 flex items-center justify-between px-3">
               <span className={`text-[11px] font-semibold uppercase tracking-wider ${c.sub}`}>{t('folders')}</span>
               <button
                 title={t('newFolder')}
-                onClick={() => onFolderAction('newFolder', null)}
+                onClick={() => {
+                  playClick();
+                  onFolderAction('newFolder', null);
+                }}
                 className={`rounded-md p-1 ${c.ghostBtn}`}
               >
                 <IconFolderPlus size={16} />
@@ -350,7 +476,10 @@ export function Sidebar({
       <div className={`space-y-2 border-t p-3 ${c.border}`}>
         {(activeBgJobs > 0 || readyCount > 0) && (
           <button
-            onClick={onOpenJobs}
+            onClick={() => {
+              playClick();
+              onOpenJobs();
+            }}
             className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
               activeBgJobs > 0 ? `${c.hintBox} ${c.hintText}` : `${c.correctBox} ${c.correctText}`
             }`}
@@ -370,7 +499,10 @@ export function Sidebar({
           </button>
         )}
         <button
-          onClick={onSettings}
+          onClick={() => {
+            playClick();
+            onSettings();
+          }}
           className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium ${
             view === 'settings' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
           }`}

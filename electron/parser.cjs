@@ -55,8 +55,16 @@ const IMAGE_CUE_RE =
 
 const ITEM_START_RE = /^(?:(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-]\s+|\d{1,2}\s*[.)-]\s+|[•●▪▸\-–—]\s+)/;
 
+// Strictly CASE-SENSITIVE Turkish capitalized prompt transitions (NEVER lowercase "aşağıdakilerden")
 const PROMPT_TRANSITION_RE =
-  /^(?:Yukar[ıi]daki(?:lerden)?|Yukar[ıi]da\s+verilen|Buna\s+g[öo]re|Bu\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere|duruma)\s+g[öo]re|A[şs]a[ğg][ıi]dakilerden\s+hangisi)/i;
+  /^(?:Yukar[ıi]dakilerden|Yukar[ıi]da(?:\s+verilen(?:lere)?)?|Yukar[ıi]daki(?:\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada))?|Buna\s+g[öo]re|Bu\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere|geli[şs]melere)\s+g[öo]re|A[şs]a[ğg][ıi]dakilerden)/;
+
+const PUA_BULLET_RE = /[\uE000-\uF8FF\uFFFD\u25AA\u25AB\u25A0\u25A1\u25CF\u25CB\u25E6\u25FE\u25FD\u2022\u2023\u2043\u2219\u25B8\u25B9]/g;
+
+const FOOTER_LINE_RE =
+  /(?:anadolu\s+[üu]niversitesi\s+taraf[ıi]ndan\s+haz[ıi]rlanm[ıi][şs]|her\s+hakk[ıi]\s+sakl[ıi]d[ıi]r|kopya\s+edilmesi|foto[ğg]raflar[ıi]n[ıi]n\s+[çc]ekilmesi|[çc]o[ğg]alt[ıi]lmas[ıi]\s+ya\s+da\s+kullan[ıi]lmas[ıi]|cezai\s+sorumlulu[ğg]u|mali\s+k[üu]lfeti|aosdestek|anadolu\.edu\.tr|^\s*(?:page|sayfa)\s+\d+(?:\s*(?:\/|of)\s*\d+)?\s*$|^\s*-\s*\d{1,3}\s*-\s*$|^\s*\d{1,3}\s*$)/i;
+
+const HEADER_MARGIN_RE = /(?:aosdestek|anadolu\.edu\.tr|^\s*(?:page|sayfa)\s+\d+|^\s*-\s*\d{1,3}\s*-\s*$)/i;
 
 // Common technical / exam acronyms that legitimately have no vowels and >= 5 chars
 const KNOWN_ACRONYMS = new Set([
@@ -75,7 +83,8 @@ function normalizeItemStr(raw) {
   return String(raw || '')
     .normalize('NFC')
     .replace(/\u00a0/g, ' ')
-    .replace(/[\u0000\u200b\ufeff]/g, '');
+    .replace(/[\u0000\u200b\ufeff]/g, '')
+    .replace(PUA_BULLET_RE, '• ');
 }
 
 function normalizeText(text) {
@@ -84,6 +93,7 @@ function normalizeText(text) {
     .replace(/\r\n?/g, '\n')
     .replace(/\u00a0/g, ' ')
     .replace(/[\u0000\u200b\ufeff]/g, '')
+    .replace(PUA_BULLET_RE, '• ')
     .split('\n')
     .filter((ln) => !isBoilerplateLine(ln))
     .join('\n');
@@ -127,10 +137,15 @@ function formatQuestionStem(rawStem) {
   let s = String(rawStem)
     .normalize('NFC')
     .replace(/\r\n?/g, '\n')
+    .replace(PUA_BULLET_RE, '• ')
     .replace(/[ \t]+/g, ' ')
     .replace(/ *\n */g, '\n')
+    .replace(/•[ \t]*/g, '• ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  // 0. Ensure every bullet item starts cleanly on its own line
+  s = s.replace(/([^\n])\s*(•\s+)/g, '$1\n• ');
 
   // 1. If the stem contains "I. ..." (Roman itemized statements), split any inline II. / III. / IV. / V. / VI. onto new lines
   if (/(?:^|\n|\s)I\.\s+\S/.test(s)) {
@@ -138,36 +153,38 @@ function formatQuestionStem(rawStem) {
     s = s.replace(/([.:])\s+(I\.\s+(?=[A-ZÇĞİÖŞÜa-zçğıöşü]))/g, '$1\n$2');
   }
 
-  // 2. On the last Roman-numeral item line, separate any trailing question sentence onto its own paragraph
-  // e.g. "IV. Varsayılan kurulumla gelir. Drupal İçerik Yapılandırma Aracı ile ilgili yukarıda verilenlerden hangileri doğrudur?"
+  // 2. On the last Roman-numeral (when 2+ Roman items exist) or bullet item line, separate any trailing question sentence
   const lines = s.split('\n');
-  let lastRomanIdx = -1;
+  const romanCount = lines.filter((l) => /^(?:I|II|III|IV|V|VI)\.\s+/.test(l)).length;
+  let lastItemIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (/^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[i])) lastRomanIdx = i;
+    if ((romanCount >= 2 && /^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[i])) || /^•\s+/.test(lines[i])) {
+      lastItemIdx = i;
+    }
   }
-  if (lastRomanIdx >= 0) {
-    const ln = lines[lastRomanIdx];
+  if (lastItemIdx >= 0) {
+    const ln = lines[lastItemIdx];
     const m = ln.match(
-      /^((?:I|II|III|IV|V|VI)\.\s+.+?[.!?:])\s+([A-ZÇĞİÖŞÜ][^\n]*(?:yukar[ıi]da|hangisi|hangileri|do[ğg]rudur|yanl[ıi][şs]t[ıi]r|a[şs]a[ğg][ıi]dakilerden|\?)\s*)$/i
+      /^((?:(?:I|II|III|IV|V|VI)\.\s+|•\s+).+?[.!?:”"])\s+([A-ZÇĞİÖŞÜ][^\n]*(?:yukar[ıi]da|hangisi|hangileri|do[ğg]rudur|yanl[ıi][şs]t[ıi]r|a[şs]a[ğg][ıi]dakilerden|\?)\s*)$/
     );
     if (m) {
-      lines.splice(lastRomanIdx, 1, m[1].trim(), '', m[2].trim());
+      lines.splice(lastItemIdx, 1, m[1].trim(), '', m[2].trim());
       s = lines.join('\n');
     } else if (
-      lastRomanIdx + 1 < lines.length &&
-      lines[lastRomanIdx + 1].trim() !== '' &&
-      !/^(?:I|II|III|IV|V|VI)\.\s+/.test(lines[lastRomanIdx + 1])
+      lastItemIdx + 1 < lines.length &&
+      lines[lastItemIdx + 1].trim() !== '' &&
+      !/^(?:(?:I|II|III|IV|V|VI)\.\s+|•\s+)/.test(lines[lastItemIdx + 1])
     ) {
-      lines.splice(lastRomanIdx + 1, 0, '');
+      lines.splice(lastItemIdx + 1, 0, '');
       s = lines.join('\n');
     }
   }
 
-  // 3. Ensure capitalized sentence-initial Turkish prompt transitions start a clean paragraph (\n\n)
+  // 3. Strictly CASE-SENSITIVE capitalized sentence-initial Turkish prompt transitions ONLY after terminal punctuation
   const capTransition =
-    '(?:Yukar[ıi]dakilerden|Yukar[ıi]da\\s+verilen(?:lere)?|Yukar[ıi]daki\\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada)|Buna\\s+g[öo]re,|Bu\\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere)\\s+g[öo]re)';
-  s = s.replace(new RegExp(`([.?!:])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
-  s = s.replace(new RegExp(`([^\\n])\\n(${capTransition})`, 'g'), '$1\n\n$2');
+    '(?:Yukar[ıi]dakilerden|Yukar[ıi]da(?:\\s+verilen(?:lere)?)?|Yukar[ıi]daki(?:\\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada))?|Buna\\s+g[öo]re|Bu\\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere|geli[şs]melere)\\s+g[öo]re|A[şs]a[ğg][ıi]dakilerden)';
+  s = s.replace(new RegExp(`([.?!:”"])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
+  s = s.replace(new RegExp(`([.?!:”"])\\n(${capTransition})`, 'g'), '$1\n\n$2');
 
   return s.replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -462,10 +479,57 @@ function buildLines(items, yTol = 3) {
   });
 }
 
-function filterPageItems(page, bodyFontSize) {
-  const maxBodyFont = Math.max(16, bodyFontSize * 1.55);
-  const topCutoff = page.pageHeight - 55;
-  const bottomCutoff = 60;
+/**
+ * Dynamically detects the top y-edge (PDF bottom-up coordinates) of the copyright / page-number
+ * footer block on a specific page so bottom-of-column options are NEVER clipped.
+ * Returns 0 when no footer is present.
+ */
+function detectPageFooterTopY(page) {
+  const lowBandMaxY = Math.min(130, page.pageHeight * 0.18);
+  const lowItems = page.rawItems.filter((it) => !it.rotated && it.y <= lowBandMaxY);
+  if (!lowItems.length) return 0;
+
+  const lowLines = buildLines(lowItems, 3.5);
+  let footerTopY = 0;
+  for (const ln of lowLines) {
+    // Never treat an option line (A) ... E)) or question start as footer!
+    if (/^\s*(?:\([A-Ea-e]\)|[A-Ea-e][.)])\s*/.test(ln.text)) continue;
+    if (/^\s*\d{1,3}\s*[.)]\s+\S/.test(ln.text)) continue;
+    if (FOOTER_LINE_RE.test(ln.text)) {
+      const maxFs = Math.max(...ln.items.map((x) => x.fontSize || 8));
+      // Keep ALL body text down to 2pt above the footer block
+      footerTopY = Math.max(footerTopY, ln.y + maxFs * 0.75 + 2);
+    }
+  }
+  return footerTopY;
+}
+
+function filterPageItems(page, bodyFontSize, opts = {}) {
+  const maxBodyFont = opts.relaxed ? Math.max(18, bodyFontSize * 1.8) : Math.max(16, bodyFontSize * 1.55);
+  const topMarginBand = page.pageHeight - (opts.relaxed ? 40 : 55);
+  const footerTopY = detectPageFooterTopY(page);
+  const bottomCutoff = footerTopY > 0 ? footerTopY : 4;
+
+  // Detect top-margin header boilerplate lines so only actual margin headers are dropped
+  const topMarginLines = buildLines(
+    page.rawItems.filter((it) => !it.rotated && it.y > topMarginBand),
+    3.5
+  );
+  const topMarginBoilerplateYs = topMarginLines
+    .filter((ln) => HEADER_MARGIN_RE.test(ln.text) || isBoilerplateLine(ln.text) || ln.y > page.pageHeight - 30)
+    .map((ln) => ln.y);
+
+  // Pre-build lines in top-right band to identify standalone booklet badge (A/B/C/D NOT followed by ) or option text)
+  const topRightLines = buildLines(
+    page.rawItems.filter((it) => !it.rotated && it.y > page.pageHeight * 0.75 && it.x > page.pageWidth * 0.68),
+    3.5
+  );
+  const standaloneBadgeItems = new Set();
+  for (const ln of topRightLines) {
+    if (/^\s*[A-D]\s*$/.test(ln.text)) {
+      for (const it of ln.items) standaloneBadgeItems.add(it);
+    }
+  }
 
   let bookletHint = null;
   let titleCandidate = '';
@@ -477,7 +541,19 @@ function filterPageItems(page, bodyFontSize) {
     const hint = detectBookletCode(it.str);
     if (hint && !bookletHint) bookletHint = hint;
 
-    if (it.y > topCutoff || it.y < bottomCutoff) continue;
+    // Dynamic footer cutoff — preserves options right above the copyright block
+    if (it.y <= bottomCutoff) continue;
+
+    // Top margin boilerplate cutoff (never clips real top questions)
+    if (it.y > topMarginBand && topMarginBoilerplateYs.some((ty) => Math.abs(ty - it.y) <= 4.5)) {
+      continue;
+    }
+
+    // Standalone top-right booklet badge (NOT followed by ")" or option text!)
+    if (standaloneBadgeItems.has(it)) {
+      if (!bookletHint && /^[A-D]$/.test(it.str.trim())) bookletHint = it.str.trim();
+      continue;
+    }
 
     if (it.fontSize > maxBodyFont) {
       if (!bookletHint && /^[A-D]$/.test(it.str.trim()) && it.x > page.pageWidth * 0.7 && it.y > page.pageHeight * 0.75) {
@@ -511,7 +587,7 @@ function filterPageItems(page, bodyFontSize) {
     }
   }
 
-  return { bodyItems, bookletHint, titleCandidate };
+  return { bodyItems, bookletHint, titleCandidate, footerTopY };
 }
 
 function findRepeatingHeaderFooterTexts(pageDataList) {
@@ -778,7 +854,8 @@ function splitTwoColumns(items, pageWidth) {
 
 /**
  * Inserts empty-string paragraph breaks when vertical gap dy > medianLineStep * 1.35
- * or when transitioning from non-bold items into a bold question prompt line.
+ * or when transitioning from non-bold items / complete sentences into a bold question prompt line.
+ * Never breaks mid-sentence before lowercase words like "aşağıdakilerden hangisidir?".
  */
 function linesWithParagraphBreaks(lines) {
   if (!lines.length) return [];
@@ -796,7 +873,14 @@ function linesWithParagraphBreaks(lines) {
     if (i > 0) {
       const prev = lines[i - 1];
       const dy = prev.y - cur.y;
-      const boldTransition = !prev.isBold && cur.isBold && !ITEM_START_RE.test(cur.text);
+      const prevEndsSentence = /[.?!:”"]$/.test(prev.text) || ITEM_START_RE.test(prev.text);
+      const curStartsCapital = /^[A-ZÇĞİÖŞÜ0-9"“'‘(•]/.test(cur.text);
+      const boldTransition =
+        !prev.isBold &&
+        cur.isBold &&
+        !ITEM_START_RE.test(cur.text) &&
+        curStartsCapital &&
+        (prevEndsSentence || dy > medDy * 1.15);
       if (dy > gapThresh || boldTransition) {
         out.push('');
       }
@@ -806,13 +890,15 @@ function linesWithParagraphBreaks(lines) {
   return out;
 }
 
-function reconstructQuestionPage(page, repeatingHeaders) {
+function reconstructQuestionPage(page, repeatingHeaders, opts = {}) {
+  const yTol = opts.yTol || 3;
   const cleanLineList = (lines) =>
     lines
       .filter((ln) => ln.text && !isBoilerplateLine(ln.text) && !repeatingHeaders.has(ln.text))
-      .filter((ln) => !/^\s*[A-D]\s*$/.test(ln.text));
+      // Only strip standalone A-D badge when in top-right corner, NEVER in body text (could be an option letter!)
+      .filter((ln) => !(/^\s*[A-D]\s*$/.test(ln.text) && ln.y > page.pageHeight * 0.78 && ln.minX > page.pageWidth * 0.68));
 
-  const fullLines = buildLines(page.bodyItems, 3);
+  const fullLines = buildLines(page.bodyItems, yTol);
   const inlineKeyLine = fullLines.find((ln) => KEY_LINE_RE.test(ln.text));
   let questionItems = page.bodyItems;
   let inlineKey = {};
@@ -823,7 +909,7 @@ function reconstructQuestionPage(page, repeatingHeaders) {
     const below = page.bodyItems.filter((it) => it.y <= inlineKeyLine.y + 4);
     const horiz = parseHorizontalAnswerTable(below);
     const pairMap = parsePairs(
-      buildLines(below, 3)
+      buildLines(below, yTol)
         .map((l) => l.text)
         .join('\n')
     );
@@ -836,21 +922,28 @@ function reconstructQuestionPage(page, repeatingHeaders) {
   }
 
   const col = splitTwoColumns(questionItems, page.pageWidth);
-  let orderedLines;
+  let orderedEntries;
   if (col.isTwoCol) {
-    const leftLines = linesWithParagraphBreaks(cleanLineList(buildLines(col.leftItems, 3)));
-    const rightLines = linesWithParagraphBreaks(cleanLineList(buildLines(col.rightItems, 3)));
-    orderedLines = [...leftLines, '', ...rightLines];
+    const leftLines = linesWithParagraphBreaks(cleanLineList(buildLines(col.leftItems, yTol)));
+    const rightLines = linesWithParagraphBreaks(cleanLineList(buildLines(col.rightItems, yTol)));
+    orderedEntries = [
+      ...leftLines.map((text) => ({ text, col: 'left' })),
+      { text: '', col: 'split' },
+      ...rightLines.map((text) => ({ text, col: 'right' })),
+    ];
   } else {
-    orderedLines = linesWithParagraphBreaks(cleanLineList(buildLines(questionItems, 3)));
+    const singleLines = linesWithParagraphBreaks(cleanLineList(buildLines(questionItems, yTol)));
+    orderedEntries = singleLines.map((text) => ({ text, col: 'full' }));
   }
 
   return {
-    lines: orderedLines,
+    lines: orderedEntries.map((e) => e.text),
+    entries: orderedEntries,
     isTwoCol: col.isTwoCol,
     inlineKey,
     inlineKeyFound,
     hasImages: page.hasImages,
+    pageNum: page.pageNum || null,
   };
 }
 
@@ -891,38 +984,86 @@ function splitQuestionsFromLines(taggedLines) {
     const slice = taggedLines.slice(c.i + 1, end);
     const block = [c.rest, ...slice.map((s) => s.text)].join('\n');
     const hasPageImages = taggedLines[c.i].hasImages || slice.some((s) => s.hasImages);
-    return { number: c.num, block, hasPageImages };
+    const pageSet = new Set();
+    if (taggedLines[c.i].pageNum) pageSet.add(taggedLines[c.i].pageNum);
+    for (const s of slice) {
+      if (s.pageNum) pageSet.add(s.pageNum);
+    }
+    return {
+      number: c.num,
+      block,
+      hasPageImages,
+      pageNums: [...pageSet],
+    };
   });
 }
 
-const OPT_LINE_RE = /^(\s*(?:\(([A-Ea-e])\)|([A-Ea-e])\)|([A-Ea-e])\.(?=\s|$))\s*)(.*)$/;
-const OPT_INLINE_RE = /(^|\s)(?:\(([A-Ea-e])\)|([A-Ea-e])[.)])\s+(?=\S)/gm;
+const OPT_LINE_RE = /^(\s*(?:\(([A-Ea-e])\)|([A-Ea-e])\s*\)|([A-Ea-e])\.(?=\s|$))\s*)(.*)$/;
+const OPT_INLINE_RE = /(^|[\s.?!:])(?:\(([A-Ea-e])\)|([A-Ea-e])[.)])\s+(?=\S)/gm;
+const OPT_INLINE_TIGHT_RE = /(^|[\s.?!:])(?:\(([A-Ea-e])\)|([A-Ea-e])\))\s*(?=\S)/gm;
 
-function findBestOptionChain(markers) {
-  let best = [];
-  markers.forEach((mk, i) => {
-    if (mk.letter !== 'A') return;
-    const chain = [mk];
-    let next = 1;
-    for (let j = i + 1; j < markers.length && next < LETTERS.length; j++) {
-      if (markers[j].letter === LETTERS[next]) {
+/**
+ * Finds the best sequential option chain among detected markers.
+ *  - Primarily searches chains starting at 'A' (allowing at most 1 skipped internal letter if 3+ letters match).
+ *  - If 'A)' is genuinely missing/unreadable, STILL recovers a 'B..E' (or 'B..D') chain so B)-E)
+ *    are cleanly extracted into option cards instead of trapped inside the question stem!
+ */
+function findBestOptionChain(markers, { allowMissingA = true, minMissingALen = 2 } = {}) {
+  const buildFrom = (startIdx, startLetterIdx) => {
+    const chain = [markers[startIdx]];
+    let expected = startLetterIdx + 1;
+    let skipped = 0;
+    for (let j = startIdx + 1; j < markers.length && expected < LETTERS.length; j++) {
+      const mLetterIdx = LETTERS.indexOf(markers[j].letter);
+      if (mLetterIdx === expected) {
         chain.push(markers[j]);
-        next++;
+        expected++;
+      } else if (mLetterIdx === expected + 1 && skipped === 0 && markers.slice(j).some((x) => x.letter === LETTERS[mLetterIdx])) {
+        // Allow 1 skipped slot (e.g., A, B, D, E) only if remaining markers confirm the sequence
+        chain.push(markers[j]);
+        expected = mLetterIdx + 1;
+        skipped++;
       }
     }
-    if (chain.length > best.length) best = chain;
+    return chain;
+  };
+
+  let bestA = [];
+  markers.forEach((mk, i) => {
+    if (mk.letter !== 'A') return;
+    const chain = buildFrom(i, 0);
+    if (chain.length > bestA.length) bestA = chain;
   });
-  return best;
+
+  if (bestA.length >= 2) return { chain: bestA, missingA: false };
+
+  // Fallback: recover B) C) D) E) when A) was missing/unreadable
+  if (allowMissingA) {
+    let bestB = [];
+    markers.forEach((mk, i) => {
+      if (mk.letter !== 'B') return;
+      const chain = buildFrom(i, 1);
+      if (chain.length > bestB.length) bestB = chain;
+    });
+    if (bestB.length >= minMissingALen) {
+      return { chain: bestB, missingA: true };
+    }
+  }
+
+  return { chain: bestA, missingA: false };
 }
 
 /**
  * Cleans stem text while preserving real line breaks for itemized lists (I., II., III., IV.,
- * numbered sub-items, bullets) and real paragraph gaps (empty lines / bold prompt transitions).
+ * numbered sub-items, bullets) and real paragraph gaps.
+ * Strictly case-sensitive on Turkish prompt transitions and ONLY splits after terminal punctuation
+ * or itemized lines — NEVER splits mid-sentence before lowercase "aşağıdakilerden hangisidir?".
  */
 function cleanStemPreservingStructure(rawStem) {
   const lines = String(rawStem || '').split('\n');
   const out = [];
   let curPara = '';
+  let lastWasItem = false;
 
   const flush = () => {
     if (curPara.trim()) out.push(curPara.replace(/[ \t]{2,}/g, ' ').trim());
@@ -934,17 +1075,21 @@ function cleanStemPreservingStructure(rawStem) {
     if (!ln) {
       flush();
       if (out.length && out[out.length - 1] !== '') out.push('');
+      lastWasItem = false;
       continue;
     }
     if (ITEM_START_RE.test(ln)) {
       flush();
       curPara = ln;
+      lastWasItem = true;
       continue;
     }
-    if (PROMPT_TRANSITION_RE.test(ln)) {
+    const prevEndedSentence = /[.?!:”"]$/.test(curPara.trim());
+    if (PROMPT_TRANSITION_RE.test(ln) && (prevEndedSentence || lastWasItem || !curPara)) {
       flush();
       if (out.length && out[out.length - 1] !== '') out.push('');
       curPara = ln;
+      lastWasItem = false;
       continue;
     }
     curPara = curPara ? `${curPara} ${ln}` : ln;
@@ -957,7 +1102,7 @@ function cleanStemPreservingStructure(rawStem) {
   return formatQuestionStem(out.join('\n'));
 }
 
-function parseBlock(raw, hasPageImages = false) {
+function parseBlock(raw, hasPageImages = false, opts = {}) {
   let text = String(raw || '').replace(/[ \t]+/g, ' ');
   let correct = null;
   text = text.replace(
@@ -984,40 +1129,67 @@ function parseBlock(raw, hasPageImages = false) {
     offset += ln.length + 1;
   }
 
-  let best = findBestOptionChain(lineMarkers);
+  let found = findBestOptionChain(lineMarkers, { allowMissingA: true, minMissingALen: 2 });
 
-  // Pass 2: Inline options on the same line
-  if (best.length < 2) {
+  // Pass 2: Inline options on the same line (including tight punctuation like "?A)")
+  if (found.chain.length < 2) {
     const inlineMarkers = [];
-    const re = new RegExp(OPT_INLINE_RE.source, 'gm');
+    const re = new RegExp((opts.tightInline ? OPT_INLINE_TIGHT_RE : OPT_INLINE_RE).source, 'gm');
     let m;
     while ((m = re.exec(text))) {
       const letter = (m[2] || m[3]).toUpperCase();
       inlineMarkers.push({ letter, start: m.index + m[1].length, end: re.lastIndex });
     }
-    const inlineBest = findBestOptionChain(inlineMarkers);
-    if (inlineBest.length >= 2) best = inlineBest;
+    const inlineFound = findBestOptionChain(inlineMarkers, { allowMissingA: true, minMissingALen: 3 });
+    if (inlineFound.chain.length >= 2) found = inlineFound;
   }
 
+  // Pass 3: Tight inline fallback even in standard mode if stem looks like it contains trapped B)/C)/D)
+  if (found.chain.length < 2 && !opts.tightInline && /[B-E]\)\s*\S/.test(text)) {
+    const tightMarkers = [];
+    const re = new RegExp(OPT_INLINE_TIGHT_RE.source, 'gm');
+    let m;
+    while ((m = re.exec(text))) {
+      const letter = (m[2] || m[3]).toUpperCase();
+      tightMarkers.push({ letter, start: m.index + m[1].length, end: re.lastIndex });
+    }
+    const tightFound = findBestOptionChain(tightMarkers, { allowMissingA: true, minMissingALen: 3 });
+    if (tightFound.chain.length >= 2) found = tightFound;
+  }
+
+  const best = found.chain;
   if (best.length < 2) {
     const stem = cleanStemPreservingStructure(text);
     const hasImage = hasPageImages && IMAGE_CUE_RE.test(stem);
     const possibleOcrError = isGarbledText(stem);
-    return { text: stem, options: [], correct, hasImage, possibleOcrError };
+    return { text: stem, options: [], correct, hasImage, possibleOcrError, missingOptionSlot: false };
   }
 
   const stem = cleanStemPreservingStructure(text.slice(0, best[0].start));
-  const options = best.map((mk, k) => ({
-    key: mk.letter,
-    text: cleanInline(text.slice(mk.end, k + 1 < best.length ? best[k + 1].start : text.length)),
-    explanation: '',
-  }));
+  const rawByLetter = new Map();
+  best.forEach((mk, k) => {
+    rawByLetter.set(mk.letter, cleanInline(text.slice(mk.end, k + 1 < best.length ? best[k + 1].start : text.length)));
+  });
+
+  // Build contiguous A..maxLetter options, inserting empty flagged placeholders for any missing slot (e.g. missing A)
+  const maxIdx = Math.max(...best.map((mk) => LETTERS.indexOf(mk.letter)));
+  const options = [];
+  let missingOptionSlot = !!found.missingA;
+  for (let idx = 0; idx <= maxIdx; idx++) {
+    const key = LETTERS[idx];
+    if (rawByLetter.has(key)) {
+      options.push({ key, text: rawByLetter.get(key), explanation: '' });
+    } else {
+      missingOptionSlot = true;
+      options.push({ key, text: '', explanation: '', missing: true });
+    }
+  }
 
   const hasEmptyOption = options.some((o) => !o.text);
-  const hasImage = hasEmptyOption || (hasPageImages && IMAGE_CUE_RE.test(stem));
+  const hasImage = (hasEmptyOption && !missingOptionSlot) || (hasPageImages && IMAGE_CUE_RE.test(stem));
   const possibleOcrError = isGarbledText(stem) || options.some((o) => isGarbledText(o.text));
 
-  return { text: stem, options, correct, hasImage, possibleOcrError };
+  return { text: stem, options, correct, hasImage, possibleOcrError, missingOptionSlot };
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,6 +1253,21 @@ function parsePlainHorizontalKey(lines) {
   return map;
 }
 
+function computeBookletWarnings(questions, hasKeyFlag) {
+  const warnings = [];
+  const noOpts = questions.filter((q) => q.options.length < 2).length;
+  const noKey = questions.filter((q) => !q.correct).length;
+  const imgCount = questions.filter((q) => q.hasImage).length;
+  const ocrCount = questions.filter((q) => q.possibleOcrError).length;
+  if (!questions.length) warnings.push('no_questions');
+  if (noOpts) warnings.push({ code: 'no_options', n: noOpts });
+  if (questions.length && !hasKeyFlag && noKey) warnings.push({ code: 'no_key', n: noKey });
+  else if (noKey) warnings.push({ code: 'missing_correct', n: noKey });
+  if (imgCount) warnings.push({ code: 'has_images', n: imgCount });
+  if (ocrCount) warnings.push({ code: 'ocr_error', n: ocrCount });
+  return warnings;
+}
+
 function buildQuestionsFromTaggedLines(taggedLines, keyMap, hasKeyFlag) {
   const blocks = splitQuestionsFromLines(taggedLines);
   const questions = blocks.map((b) => {
@@ -1096,29 +1283,227 @@ function buildQuestionsFromTaggedLines(taggedLines, keyMap, hasKeyFlag) {
       explanation: '',
       hasImage: !!p.hasImage,
       possibleOcrError: !!p.possibleOcrError,
+      _sourcePages: b.pageNums || [],
+      _rawBlock: b.block,
     };
   });
 
-  const warnings = [];
-  const noOpts = questions.filter((q) => q.options.length < 2).length;
-  const noKey = questions.filter((q) => !q.correct).length;
-  const imgCount = questions.filter((q) => q.hasImage).length;
-  const ocrCount = questions.filter((q) => q.possibleOcrError).length;
-  if (!questions.length) warnings.push('no_questions');
-  if (noOpts) warnings.push({ code: 'no_options', n: noOpts });
-  if (questions.length && !hasKeyFlag && noKey) warnings.push({ code: 'no_key', n: noKey });
-  else if (noKey) warnings.push({ code: 'missing_correct', n: noKey });
-  if (imgCount) warnings.push({ code: 'has_images', n: imgCount });
-  if (ocrCount) warnings.push({ code: 'ocr_error', n: ocrCount });
+  const hasKey = hasKeyFlag || Object.keys(keyMap).length > 0;
+  const warnings = computeBookletWarnings(questions, hasKey);
 
-  return { questions, warnings, hasKey: hasKeyFlag || Object.keys(keyMap).length > 0 };
+  return { questions, warnings, hasKey };
 }
 
 function parseText(rawText) {
   const text = normalizeText(rawText);
   const { body, key, hasKey } = extractAnswerKey(text);
   const tagged = body.split('\n').map((ln) => ({ text: ln, hasImages: false }));
-  return buildQuestionsFromTaggedLines(tagged, key, hasKey);
+  const res = buildQuestionsFromTaggedLines(tagged, key, hasKey);
+  res.questions.forEach((q) => {
+    delete q._sourcePages;
+    delete q._rawBlock;
+  });
+  return res;
+}
+
+// ---------------------------------------------------------------------------
+// Self-Verification & Targeted Auto-Repair Pipeline (Pass 1 Local + Pass 2 AI)
+// ---------------------------------------------------------------------------
+
+function inspectQuestionIssues(q, { hasKey = false, expectedMinOptions = 4 } = {}) {
+  const issues = [];
+  if (!q) return ['empty_stem'];
+  const stem = String(q.text || '').trim();
+  if (!stem || stem.length < 3) issues.push('empty_stem');
+  const opts = Array.isArray(q.options) ? q.options : [];
+  if (opts.length < expectedMinOptions) issues.push('few_options');
+  if (!q.hasImage && opts.some((o) => !String(o.text || '').trim())) issues.push('missing_option_slot');
+  if (/(?:^|\s)[B-E]\)\s+\S/.test(stem) && /(?:^|\s)[C-E]\)\s+\S/.test(stem)) {
+    issues.push('inline_options_in_stem');
+  }
+  if (hasKey && (!q.correct || !opts.some((o) => o.key === q.correct))) {
+    issues.push('missing_correct');
+  }
+  if (q.possibleOcrError || isGarbledText(stem) || opts.some((o) => isGarbledText(o.text))) {
+    issues.push('garbled_text');
+  }
+  return issues;
+}
+
+function scoreQuestionQuality(q, opts) {
+  const issues = inspectQuestionIssues(q, opts);
+  const nonEmptyOpts = (q.options || []).filter((o) => String(o.text || '').trim()).length;
+  // Lower penalty is better
+  return issues.length * 10 - nonEmptyOpts * 2 - (q.text?.trim() ? 3 : 0);
+}
+
+/**
+ * Pass 1 Local Targeted Re-Parse:
+ * Locates a flagged question's source page(s) in rawPages, re-extracts with relaxed tolerances
+ * (yTol=4.5, dynamic footer margin only, tight inline option recovery), and keeps the improved result.
+ */
+function repairQuestionLocally(q, rawPages, repeatingHeaders, bodyFontSize, bookletOpts) {
+  let best = q;
+  let bestScore = scoreQuestionQuality(q, bookletOpts);
+
+  // Strategy A: Re-parse trapped inline options directly from rawBlock or stem
+  const rawSrc = q._rawBlock || q.text || '';
+  if (rawSrc && (/(?:^|\s)[A-E]\)\s*\S/.test(rawSrc) || q.options.length < bookletOpts.expectedMinOptions)) {
+    const retry = parseBlock(rawSrc, !!q.hasImage, { tightInline: true });
+    if (retry.options.length >= 2) {
+      const cand = {
+        ...q,
+        text: retry.text || q.text,
+        options: retry.options,
+        correct: q.correct && retry.options.some((o) => o.key === q.correct) ? q.correct : retry.correct || q.correct,
+        hasImage: !!retry.hasImage,
+        possibleOcrError: !!retry.possibleOcrError,
+      };
+      const sc = scoreQuestionQuality(cand, bookletOpts);
+      if (sc < bestScore) {
+        best = cand;
+        bestScore = sc;
+      }
+    }
+  }
+
+  // Strategy B: Re-extract the specific source page(s) with relaxed margin & baseline tolerances
+  if (Array.isArray(rawPages) && rawPages.length && Array.isArray(q._sourcePages) && q._sourcePages.length) {
+    const targetNums = new Set(q._sourcePages);
+    // Also include immediately adjacent page in case a question straddled a page break
+    for (const pn of q._sourcePages) targetNums.add(pn + 1);
+    const subPages = rawPages.filter((pg) => targetNums.has(pg.pageNum));
+
+    for (const yTol of [4.5, 2.2]) {
+      const tagged = [];
+      for (const pg of subPages) {
+        const filtered = { ...pg, ...filterPageItems(pg, bodyFontSize, { relaxed: true }) };
+        const rec = reconstructQuestionPage(filtered, repeatingHeaders, { yTol });
+        for (const ln of rec.lines) {
+          tagged.push({ text: ln, hasImages: rec.hasImages, pageNum: pg.pageNum });
+        }
+      }
+      const blocks = splitQuestionsFromLines(tagged);
+      const match = blocks.find((b) => b.number === q.number);
+      if (!match) continue;
+      const p = parseBlock(match.block, match.hasPageImages, { tightInline: true });
+      if (p.options.length >= 2) {
+        const cand = {
+          ...q,
+          text: p.text || q.text,
+          options: p.options,
+          correct: q.correct && p.options.some((o) => o.key === q.correct) ? q.correct : p.correct || q.correct,
+          hasImage: !!p.hasImage,
+          possibleOcrError: !!p.possibleOcrError,
+        };
+        const sc = scoreQuestionQuality(cand, bookletOpts);
+        if (sc < bestScore) {
+          best = cand;
+          bestScore = sc;
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Mandatory post-extraction verification & targeted repair pass across every parsed booklet/question.
+ * Emits live progress `{ stage: 'verifying', current, total }` for the Ghost Card UI.
+ */
+async function verifyAndRepairQuestions(result, { rawPages = [], repeatingHeaders = new Set(), bodyFontSize = 10, signal, onProgress, aiRepairFn } = {}) {
+  const booklets = Array.isArray(result?.booklets) ? result.booklets : [];
+  const totalQs = booklets.reduce((sum, b) => sum + (b.questions?.length || 0), 0);
+  let checked = 0;
+
+  for (let bi = 0; bi < booklets.length; bi++) {
+    const bk = booklets[bi];
+    const qs = bk.questions || [];
+    if (!qs.length) continue;
+
+    // Infer expected option count for this booklet (4 or 5 if majority have 4+; else 2 for short quizzes)
+    const count4Plus = qs.filter((q) => (q.options?.length || 0) >= 4).length;
+    const expectedMinOptions = count4Plus >= Math.ceil(qs.length * 0.5) ? 4 : 2;
+    const bookletOpts = { hasKey: !!bk.hasKey, expectedMinOptions };
+
+    // Pass 1: Verify every question and apply fast local re-parse to any flagged items
+    const stillBroken = [];
+    for (let qi = 0; qi < qs.length; qi++) {
+      if (signal?.aborted) throw new Error('Cancelled');
+      checked++;
+      if (typeof onProgress === 'function' && (checked === 1 || checked === totalQs || checked % 3 === 0)) {
+        onProgress({ stage: 'verifying', current: checked, total: totalQs });
+      }
+      if (qi > 0 && qi % 20 === 0) await new Promise((r) => setImmediate(r));
+
+      let q = qs[qi];
+      let issues = inspectQuestionIssues(q, bookletOpts);
+      if (issues.length > 0) {
+        q = repairQuestionLocally(q, rawPages, repeatingHeaders, bodyFontSize, bookletOpts);
+        qs[qi] = q;
+        issues = inspectQuestionIssues(q, bookletOpts);
+      }
+
+      const critical = issues.filter((code) => code !== 'missing_correct');
+      if (critical.length > 0) {
+        stillBroken.push({ index: qi, question: q, issues });
+      }
+    }
+
+    // Pass 2: Targeted Smart AI Repair ONLY for broken questions (fast + high accuracy)
+    if (stillBroken.length > 0 && typeof aiRepairFn === 'function' && !signal?.aborted) {
+      try {
+        const repairedMap = await aiRepairFn({
+          booklet: bk,
+          broken: stillBroken,
+          rawPages,
+          signal,
+        });
+        if (repairedMap && typeof repairedMap === 'object') {
+          for (const entry of stillBroken) {
+            const fixed = repairedMap[entry.question.number];
+            if (!fixed || !fixed.text || !Array.isArray(fixed.options) || fixed.options.length < 2) continue;
+            const orig = qs[entry.index];
+            const merged = {
+              ...orig,
+              text: formatQuestionStem(fixed.text),
+              options: fixed.options.map((o, i) => ({
+                key: LETTERS[i] || o.key,
+                text: String(o.text || '').trim(),
+                explanation: orig.options[i]?.explanation || '',
+              })),
+              correct: orig.correct || fixed.correct || null,
+              hasImage: !!fixed.hasImage || orig.hasImage,
+              possibleOcrError: false,
+            };
+            if (scoreQuestionQuality(merged, bookletOpts) <= scoreQuestionQuality(orig, bookletOpts)) {
+              qs[entry.index] = merged;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[parser] Pass 2 targeted AI repair skipped:', err.message || err);
+      }
+    }
+
+    // Final cleanup: strip internal repair metadata and refresh booklet warnings
+    for (const q of qs) {
+      q.text = formatQuestionStem(q.text);
+      const finalIssues = inspectQuestionIssues(q, bookletOpts);
+      q.possibleOcrError = finalIssues.includes('garbled_text');
+      delete q._sourcePages;
+      delete q._rawBlock;
+    }
+    bk.warnings = computeBookletWarnings(qs, bk.hasKey);
+  }
+
+  if (booklets.length) {
+    result.questions = booklets[0].questions;
+    result.warnings = booklets[0].warnings;
+    result.hasKey = booklets[0].hasKey;
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,7 +1530,7 @@ function maxQuestionNumberOnLines(lines) {
   return max;
 }
 
-function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
+function parseStructuredPages(rawPages, fallbackTitle = 'Test', { keepMeta = false } = {}) {
   const bodyFontSize = computeBodyFontSize(rawPages);
 
   const filteredPages = rawPages.map((pg) => {
@@ -1200,7 +1585,7 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
     ensureGroup(pageCode);
 
     for (const ln of qPage.lines) {
-      current.taggedLines.push({ text: ln, hasImages: qPage.hasImages });
+      current.taggedLines.push({ text: ln, hasImages: qPage.hasImages, pageNum: pg.pageNum });
     }
     if (maxQ > current.highestQ) current.highestQ = maxQ;
 
@@ -1246,6 +1631,12 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
     }
 
     const parsed = buildQuestionsFromTaggedLines(linesToParse, keyMap, hasKey);
+    if (!keepMeta) {
+      parsed.questions.forEach((q) => {
+        delete q._sourcePages;
+        delete q._rawBlock;
+      });
+    }
     if (parsed.questions.length || groups.length === 1) {
       booklets.push({
         label: formatBookletLabel(g.code, i, isTr),
@@ -1275,6 +1666,7 @@ function parseStructuredPages(rawPages, fallbackTitle = 'Test') {
     questions: first.questions,
     warnings: first.warnings,
     hasKey: first.hasKey,
+    ...(keepMeta ? { _repeatingHeaders: repeatingHeaders, _bodyFontSize: bodyFontSize } : {}),
   };
 }
 
@@ -1289,7 +1681,21 @@ async function parsePdfDocument(buffer, fileName = 'Test', opts = {}) {
     return { empty: true, pages: rawPages };
   }
   const fallbackTitle = String(fileName || 'Test').replace(/\.pdf$/i, '');
-  const result = parseStructuredPages(rawPages, fallbackTitle);
+  const result = parseStructuredPages(rawPages, fallbackTitle, { keepMeta: true });
+  const repeatingHeaders = result._repeatingHeaders || new Set();
+  const bodyFontSize = result._bodyFontSize || 10;
+  delete result._repeatingHeaders;
+  delete result._bodyFontSize;
+
+  await verifyAndRepairQuestions(result, {
+    rawPages,
+    repeatingHeaders,
+    bodyFontSize,
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+    aiRepairFn: opts.aiRepairFn,
+  });
+
   return { empty: false, ...result };
 }
 
@@ -1325,5 +1731,8 @@ module.exports = {
   buildLines,
   formatQuestionStem,
   isGarbledText,
+  detectPageFooterTopY,
+  inspectQuestionIssues,
+  verifyAndRepairQuestions,
   loadMupdf,
 };

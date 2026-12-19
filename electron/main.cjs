@@ -1,10 +1,11 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, session, shell } = require('electron');
+const { pathToFileURL } = require('node:url');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell } = require('electron');
 const store = require('./store.cjs');
-const { parsePdfDocument, parsePdfBuffer } = require('./parser.cjs');
-const { parsePdfWithAI, enrichQuestions, listProviderModels, testProviderConnection } = require('./ai.cjs');
+const { parsePdfDocument, parsePdfBuffer, verifyAndRepairQuestions } = require('./parser.cjs');
+const { parsePdfWithAI, enrichQuestions, repairBrokenQuestionsWithAI, listProviderModels, testProviderConnection } = require('./ai.cjs');
 const { renderPdfPagesToPngs } = require('./pdf-render.cjs');
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
@@ -15,6 +16,10 @@ const OVERLAY = {
 };
 
 let win = null;
+let splashWin = null;
+let revealDone = false;
+let rendererReady = false;
+let minTimerDone = false;
 const activeJobs = new Map();
 
 // Keep development data & API keys isolated from packaged Setup / Portable userData (%APPDATA%/Test)
@@ -33,24 +38,129 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
-function resolveAppIcon() {
-  const candidates = [
-    path.join(__dirname, '..', 'build', 'icon.ico'),
-    path.join(__dirname, '..', 'build', 'icon.png'),
-    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'build', 'icon.ico'),
-    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'build', 'icon.png'),
+function resolveIconFilePath(preferPng = false) {
+  const names = preferPng ? ['icon.png', 'icon.ico'] : ['icon.ico', 'icon.png'];
+  const bases = [
+    path.join(__dirname, '..', 'build'),
+    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'build'),
   ];
-  for (const p of candidates) {
-    if (p && fs.existsSync(p)) {
-      const img = nativeImage.createFromPath(p);
-      if (!img.isEmpty()) return img;
+  for (const base of bases) {
+    for (const n of names) {
+      const p = path.join(base, n);
+      if (p && fs.existsSync(p)) return p;
     }
   }
-  return undefined;
+  return null;
+}
+
+function resolveAppIcon() {
+  const p = resolveIconFilePath(false);
+  if (!p) return undefined;
+  const img = nativeImage.createFromPath(p);
+  return img.isEmpty() ? undefined : img;
+}
+
+function tryRevealMainWindow() {
+  if (revealDone || !rendererReady || !minTimerDone || !win || win.isDestroyed()) return;
+  revealDone = true;
+
+  try {
+    win.setOpacity(0);
+  } catch {
+    /* platform opacity optional */
+  }
+  win.show();
+  win.focus();
+
+  let step = 0;
+  const steps = 8;
+  const timer = setInterval(() => {
+    step++;
+    const t = Math.min(1, step / steps);
+    if (win && !win.isDestroyed()) {
+      try {
+        win.setOpacity(t);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (splashWin && !splashWin.isDestroyed()) {
+      try {
+        splashWin.setOpacity(Math.max(0, 1 - t));
+      } catch {
+        /* ignore */
+      }
+    }
+    if (step >= steps) {
+      clearInterval(timer);
+      if (splashWin && !splashWin.isDestroyed()) {
+        splashWin.close();
+        splashWin = null;
+      }
+    }
+  }, 24);
 }
 
 function createWindow() {
   Menu.setApplicationMenu(null);
+  const prefs = store.readInitialPrefsSync();
+  const isLight = prefs.theme === 'light';
+  const bgHex = isLight ? '#F8F9FA' : '#131314';
+  const overlay = isLight ? OVERLAY.light : OVERLAY.dark;
+  const icon = resolveAppIcon();
+
+  revealDone = false;
+  rendererReady = false;
+  minTimerDone = false;
+
+  // Instant frameless branded splash screen matching saved Dark/Light HEX palette
+  splashWin = new BrowserWindow({
+    width: 380,
+    height: 290,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    center: true,
+    show: false,
+    backgroundColor: bgHex,
+    icon,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const pngPath = resolveIconFilePath(true);
+  const iconUrl = pngPath ? pathToFileURL(pngPath).href : '';
+  splashWin.loadFile(path.join(__dirname, 'splash.html'), {
+    query: {
+      theme: prefs.theme,
+      lang: prefs.lang,
+      version: app.getVersion() || '1.5.0',
+      icon: iconUrl,
+    },
+  });
+  splashWin.once('ready-to-show', () => {
+    if (splashWin && !splashWin.isDestroyed() && !revealDone) splashWin.show();
+  });
+
+  // Minimum splash visibility (750ms) before smooth transition into main window
+  setTimeout(() => {
+    minTimerDone = true;
+    tryRevealMainWindow();
+  }, 750);
+
+  // Failsafe so the main window is guaranteed to show even if app:ready is delayed
+  setTimeout(() => {
+    rendererReady = true;
+    minTimerDone = true;
+    tryRevealMainWindow();
+  }, 4000);
+
   win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -58,10 +168,10 @@ function createWindow() {
     minHeight: 640,
     show: false,
     title: 'Test',
-    backgroundColor: '#131314',
-    icon: resolveAppIcon(),
+    backgroundColor: bgHex,
+    icon,
     titleBarStyle: 'hidden',
-    titleBarOverlay: OVERLAY.dark,
+    titleBarOverlay: overlay,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -70,7 +180,16 @@ function createWindow() {
     },
   });
 
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    if (rendererReady) tryRevealMainWindow();
+  });
+  win.on('closed', () => {
+    win = null;
+    if (splashWin && !splashWin.isDestroyed()) {
+      splashWin.close();
+      splashWin = null;
+    }
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -90,7 +209,7 @@ app.whenReady().then(() => {
         responseHeaders: {
           ...details.responseHeaders,
           'Content-Security-Policy': [
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'none'; object-src 'none'",
           ],
         },
       });
@@ -131,6 +250,11 @@ function sendEvent(channel, payload) {
 }
 
 // ---------------------------------------------------------------- IPC
+ipcMain.handle('app:ready', () => {
+  rendererReady = true;
+  tryRevealMainWindow();
+  return { ok: true };
+});
 ipcMain.handle('db:load', () => store.load());
 ipcMain.handle('db:save', (_e, db) => store.save(db));
 ipcMain.handle('db:path', () => store.filePath());
@@ -143,6 +267,41 @@ ipcMain.handle('db:openFolder', async () => {
 ipcMain.handle('shell:openExternal', async (_e, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
     await shell.openExternal(url);
+  }
+});
+
+// .testpack native Save & Open dialogs
+ipcMain.handle('pack:saveFile', async (_e, { defaultName, content }) => {
+  try {
+    const res = await dialog.showSaveDialog(win || undefined, {
+      defaultPath: defaultName || 'backup.testpack',
+      filters: [
+        { name: 'Test Pack (*.testpack)', extensions: ['testpack'] },
+        { name: 'JSON (*.json)', extensions: ['json'] },
+      ],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    await fs.promises.writeFile(res.filePath, String(content || ''), 'utf8');
+    return { ok: true, filePath: res.filePath };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('pack:openFile', async () => {
+  try {
+    const res = await dialog.showOpenDialog(win || undefined, {
+      properties: ['openFile'],
+      filters: [
+        { name: 'Test Pack (*.testpack, *.json)', extensions: ['testpack', 'json'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths?.length) return { ok: false, cancelled: true };
+    const filePath = res.filePaths[0];
+    const content = await fs.promises.readFile(filePath, 'utf8');
+    return { ok: true, fileName: path.basename(filePath), content };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
   }
 });
 
@@ -183,12 +342,25 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai, jobId, includ
     const resolvedAi = await resolveAiConfig(ai);
     const aiReady = resolvedAi.provider === 'ollama' ? !!resolvedAi.baseUrl : !!resolvedAi.apiKey;
 
+    const makeTargetedAiRepairFn = () =>
+      aiReady && mode === 'ai'
+        ? async ({ broken, rawPages, signal }) =>
+            repairBrokenQuestionsWithAI(resolvedAi, {
+              buffer,
+              broken,
+              rawPages,
+              renderPagesToPng: renderPdfPagesToPngs,
+              signal,
+            })
+        : null;
+
     let cachedLocal = null;
-    const getLocal = async () => {
+    const getLocal = async (allowAiRepair = false) => {
       if (!cachedLocal) {
         cachedLocal = await parsePdfDocument(buffer, fileName, {
           signal: ctrl.signal,
           onProgress: emitProgress,
+          aiRepairFn: allowAiRepair ? makeTargetedAiRepairFn() : null,
         });
       }
       return cachedLocal;
@@ -205,13 +377,19 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai, jobId, includ
           includeEnrich: !!includeEnrich,
           renderPagesToPng: renderPdfPagesToPngs,
           extractLocal: async () => {
-            const localResult = await getLocal();
+            const localResult = await getLocal(false);
             const cleanText = await parsePdfBuffer(buffer, { signal: ctrl.signal });
             return { localResult, cleanText };
           },
         });
         if (ctrl.signal.aborted) return { ok: false, cancelled: true };
         if (res.booklets.length && res.questions.length) {
+          // Run mandatory post-extraction verification pass on AI output too
+          await verifyAndRepairQuestions(res, {
+            signal: ctrl.signal,
+            onProgress: emitProgress,
+            aiRepairFn: makeTargetedAiRepairFn(),
+          });
           return {
             ok: true,
             mode: 'ai',
@@ -222,7 +400,7 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai, jobId, includ
             hasKey: res.hasKey,
           };
         }
-        const local = await getLocal();
+        const local = await getLocal(true);
         if (local.empty) return { ok: false, error: 'empty_pdf' };
         return { ok: true, mode: 'local', ...local, aiError: 'AI returned 0 valid questions' };
       } catch (err) {
@@ -230,7 +408,7 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai, jobId, includ
           return { ok: false, cancelled: true };
         }
         console.error('[pdf:parse] Smart AI error, falling back to MuPDF local parser:', err);
-        const local = await getLocal();
+        const local = await getLocal(false);
         if (local.empty) {
           return { ok: false, error: 'parse_failed', detail: String(err.message || err) };
         }
@@ -238,9 +416,9 @@ ipcMain.handle('pdf:parse', async (_e, { data, fileName, mode, ai, jobId, includ
       }
     }
 
-    // Local (Offline) mode powered by MuPDF WASM
+    // Local (Offline) mode powered by MuPDF WASM + mandatory Pass 1 verification & repair
     emitProgress({ stage: 'reading', current: 0, total: 1 });
-    const local = await getLocal();
+    const local = await getLocal(false);
     if (ctrl.signal.aborted) return { ok: false, cancelled: true };
     if (local.empty) {
       return { ok: false, error: 'empty_pdf' };

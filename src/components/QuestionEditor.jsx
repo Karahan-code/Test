@@ -15,7 +15,7 @@ function Field({ label, children }) {
   );
 }
 
-export function QuestionEditor({ q, index, onChange, onDelete }) {
+export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlighted = false }) {
   const { c, t } = useApp();
   const inputCls = `w-full rounded-xl border px-3 py-2 text-sm outline-none ${c.input}`;
   const set = (patch) => onChange({ ...q, ...patch });
@@ -39,7 +39,12 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
   };
 
   return (
-    <div className={`rounded-2xl border p-5 ${c.card} ${c.border}`}>
+    <div
+      id={cardId}
+      className={`rounded-2xl border p-5 transition-all ${c.card} ${
+        highlighted ? `border-[#F59E0B] ring-2 ring-[#F59E0B]` : c.border
+      }`}
+    >
       <div className="mb-3 flex items-center justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <span className={`text-sm font-semibold ${c.text}`}>{t('questionN', { n: index + 1 })}</span>
@@ -155,7 +160,7 @@ export function QuestionEditor({ q, index, onChange, onDelete }) {
 }
 
 /** List of editors + add question + AI enrich. Controlled: questions/setQuestions. */
-export function QuestionsEditor({ questions, setQuestions }) {
+export function QuestionsEditor({ questions, setQuestions, visibleIndices = null, highlightedIdx = -1, extraActions = null }) {
   const { c, t, aiEnabled, aiConfig, api, toast } = useApp();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -182,27 +187,40 @@ export function QuestionsEditor({ questions, setQuestions }) {
     }
   };
 
+  const indicesToRender = Array.isArray(visibleIndices) ? visibleIndices : questions.map((_, i) => i);
+
   return (
     <div className="space-y-4">
-      {aiEnabled && (
-        <Btn kind="outline" onClick={runAI} disabled={busy || !questions.length}>
-          <IconSparkles size={16} className={busy ? 'spin' : ''} />
-          {busy
-            ? progress?.total
-              ? t('aiEnrichProgress', { done: progress.done, total: progress.total })
-              : t('aiEnriching')
-            : t('aiEnrich')}
-        </Btn>
+      {(aiEnabled || extraActions) && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {aiEnabled && (
+            <Btn kind="outline" onClick={runAI} disabled={busy || !questions.length}>
+              <IconSparkles size={16} className={busy ? 'spin' : ''} />
+              {busy
+                ? progress?.total
+                  ? t('aiEnrichProgress', { done: progress.done, total: progress.total })
+                  : t('aiEnriching')
+                : t('aiEnrich')}
+            </Btn>
+          )}
+          {extraActions}
+        </div>
       )}
-      {questions.map((q, i) => (
-        <QuestionEditor
-          key={q.id}
-          q={q}
-          index={i}
-          onChange={(nq) => setQuestions(questions.map((x) => (x.id === q.id ? nq : x)))}
-          onDelete={() => setQuestions(questions.filter((x) => x.id !== q.id))}
-        />
-      ))}
+      {indicesToRender.map((i) => {
+        const q = questions[i];
+        if (!q) return null;
+        return (
+          <QuestionEditor
+            key={q.id}
+            cardId={`q-edit-${i}`}
+            highlighted={highlightedIdx === i}
+            q={q}
+            index={i}
+            onChange={(nq) => setQuestions(questions.map((x) => (x.id === q.id ? nq : x)))}
+            onDelete={() => setQuestions(questions.filter((x) => x.id !== q.id))}
+          />
+        );
+      })}
       <button
         onClick={() => setQuestions([...questions, blankQuestion()])}
         className={`flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed py-4 text-sm font-medium ${c.border} ${c.primaryText} ${c.cardHover}`}

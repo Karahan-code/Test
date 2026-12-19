@@ -19,12 +19,16 @@ const DEFAULT_AI_MODELS = () => ({
 });
 
 const DEFAULT_DB = () => ({
-  version: 3,
+  version: 4,
   folders: [],
   tests: [],
+  questionStats: {},
+  mixAttempts: [],
   settings: {
     theme: 'dark',
     lang: null,
+    soundEnabled: true,
+    soundVolume: 40,
     aiProvider: 'gemini',
     apiKeys: DEFAULT_API_KEYS(),
     aiModels: DEFAULT_AI_MODELS(),
@@ -40,6 +44,24 @@ const DEFAULT_DB = () => ({
 });
 
 const file = () => path.join(app.getPath('userData'), 'data.json');
+
+/** Synchronously reads saved theme & language before window creation (prevents dark-mode white flash). */
+function readInitialPrefsSync() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    const theme = raw?.settings?.theme === 'light' ? 'light' : 'dark';
+    const savedLang = raw?.settings?.lang;
+    const lang = savedLang === 'tr' || savedLang === 'en'
+      ? savedLang
+      : (app.getLocale?.() || 'en').toLowerCase().startsWith('tr')
+        ? 'tr'
+        : 'en';
+    return { theme, lang };
+  } catch {
+    const lang = (app.getLocale?.() || 'en').toLowerCase().startsWith('tr') ? 'tr' : 'en';
+    return { theme: 'dark', lang };
+  }
+}
 
 function decryptSafe(b64) {
   if (!b64) return '';
@@ -58,6 +80,11 @@ async function load() {
     const settings = {
       ...base.settings,
       ...rawSettings,
+      soundEnabled: rawSettings.soundEnabled !== false,
+      soundVolume:
+        typeof rawSettings.soundVolume === 'number' && Number.isFinite(rawSettings.soundVolume)
+          ? Math.max(0, Math.min(100, rawSettings.soundVolume))
+          : 40,
       apiKeys: { ...DEFAULT_API_KEYS(), ...(rawSettings.apiKeys || {}) },
       aiModels: { ...DEFAULT_AI_MODELS(), ...(rawSettings.aiModels || {}) },
       ollamaBaseUrl: rawSettings.ollamaBaseUrl || 'http://localhost:11434',
@@ -88,7 +115,7 @@ async function load() {
     delete settings.apiKeysEnc;
     delete settings.aiModel;
 
-    // Seamless v3 migration: normalize nested folder fields (parentId, color, createdAt)
+    // Seamless v3/v4 migration: normalize nested folder fields (parentId, color, createdAt)
     const rawFolders = Array.isArray(raw.folders) ? raw.folders : [];
     const folderIds = new Set(rawFolders.map((f) => f.id));
     const folders = rawFolders.map((f) => ({
@@ -98,7 +125,23 @@ async function load() {
       createdAt: f.createdAt || new Date().toISOString(),
     }));
 
-    return { ...base, ...raw, version: 3, folders, settings };
+    // Seamless v4 migration: questionStats & mixAttempts + starred flag normalization
+    const rawTests = Array.isArray(raw.tests) ? raw.tests : [];
+    const tests = rawTests.map((tst) => ({
+      ...tst,
+      attempts: Array.isArray(tst.attempts) ? tst.attempts : [],
+      questions: Array.isArray(tst.questions)
+        ? tst.questions.map((q) => ({ ...q, starred: !!q.starred }))
+        : [],
+    }));
+
+    const questionStats =
+      raw.questionStats && typeof raw.questionStats === 'object' && !Array.isArray(raw.questionStats)
+        ? raw.questionStats
+        : {};
+    const mixAttempts = Array.isArray(raw.mixAttempts) ? raw.mixAttempts : [];
+
+    return { ...base, ...raw, version: 4, folders, tests, questionStats, mixAttempts, settings };
   } catch {
     return DEFAULT_DB();
   }
@@ -140,4 +183,4 @@ function save(db) {
   return writing;
 }
 
-module.exports = { load, save, filePath: file };
+module.exports = { load, save, filePath: file, readInitialPrefsSync };

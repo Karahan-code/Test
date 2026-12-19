@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppContext, makeT } from './i18n';
 import { themes } from './theme';
+import { soundEngine } from './sound';
+import { applyTestPackToDb } from './testpack';
 import { canMoveFolder, DEFAULT_FOLDER_COLOR, getDescendantFolderIds, LETTERS, uid } from './utils';
 
 const api = typeof window !== 'undefined' ? window.api : undefined;
 
 const fallbackDb = () => ({
-  version: 3,
+  version: 4,
   folders: [],
   tests: [],
+  questionStats: {},
+  mixAttempts: [],
   settings: {
     theme: 'dark',
     lang: null,
+    soundEnabled: true,
+    soundVolume: 40,
     aiProvider: 'gemini',
     apiKeys: { gemini: '', openrouter: '', groq: '', openai: '' },
     aiModels: {
@@ -42,6 +48,8 @@ const bridge = api || {
       return {
         ...base,
         ...parsed,
+        questionStats: parsed.questionStats || {},
+        mixAttempts: Array.isArray(parsed.mixAttempts) ? parsed.mixAttempts : [],
         settings: {
           ...base.settings,
           ...(parsed.settings || {}),
@@ -55,10 +63,26 @@ const bridge = api || {
   },
   saveDb: async (db) => localStorage.setItem('test-db', JSON.stringify(db)),
   getDataPath: async () => 'localStorage (browser preview)',
-  getAppVersion: async () => '1.3.0',
+  getAppVersion: async () => '1.5.0',
   openDataFolder: async () => {},
   openExternal: async (url) => window.open(url, '_blank', 'noopener'),
   setWindowTheme: async () => {},
+  signalAppReady: async () => {},
+  saveTestPackFile: async ({ defaultName, content }) => {
+    try {
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = defaultName || 'backup.testpack';
+      a.click();
+      URL.revokeObjectURL(url);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+  },
+  openTestPackFile: async () => ({ ok: false, cancelled: true }),
   parsePdf: async () => ({ ok: false, error: 'parse_failed', detail: 'Electron required' }),
   cancelPdfJob: async () => ({ ok: false }),
   onPdfProgress: () => () => {},
@@ -81,6 +105,7 @@ export function AppProvider({ children }) {
         loaded.settings.lang = (navigator.language || 'en').toLowerCase().startsWith('tr') ? 'tr' : 'en';
       }
       setDb(loaded);
+      requestAnimationFrame(() => bridge.signalAppReady?.());
     });
   }, []);
 
@@ -106,6 +131,15 @@ export function AppProvider({ children }) {
     document.documentElement.className = themeName === 'dark' ? 'theme-dark' : 'theme-light';
     bridge.setWindowTheme(themeName);
   }, [db !== null, themeName, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep Web Audio engine synced with sound preferences
+  useEffect(() => {
+    if (!settings) return;
+    soundEngine.configure({
+      enabled: settings.soundEnabled !== false,
+      volume: typeof settings.soundVolume === 'number' ? settings.soundVolume : 40,
+    });
+  }, [settings?.soundEnabled, settings?.soundVolume]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toast = useCallback((msg, opts = null) => {
     setToastMsg(opts ? { msg, ...opts } : { msg });
@@ -180,6 +214,10 @@ export function AppProvider({ children }) {
           if (mode === 'delete_all') {
             const doomed = getDescendantFolderIds(d.folders, id);
             d.folders = d.folders.filter((f) => !doomed.has(f.id));
+            const doomedTests = d.tests.filter((x) => x.folderId && doomed.has(x.folderId));
+            for (const dt of doomedTests) {
+              for (const q of dt.questions || []) delete d.questionStats?.[q.id];
+            }
             d.tests = d.tests.filter((x) => !x.folderId || !doomed.has(x.folderId));
           } else {
             const up = target.parentId || null;
@@ -221,6 +259,10 @@ export function AppProvider({ children }) {
         }),
       deleteTest: (id) =>
         mutate((d) => {
+          const doomed = d.tests.find((tt) => tt.id === id);
+          if (doomed && d.questionStats) {
+            for (const q of doomed.questions || []) delete d.questionStats[q.id];
+          }
           d.tests = d.tests.filter((tt) => tt.id !== id);
           return d;
         }),
@@ -228,6 +270,45 @@ export function AppProvider({ children }) {
         mutate((d) => {
           const x = d.tests.find((tt) => tt.id === testId);
           if (x) x.questions = x.questions.map((old) => (old.id === q.id ? q : old));
+          return d;
+        }),
+      toggleStar: (testId, questionId) =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x) return d;
+          const q = x.questions.find((qq) => qq.id === questionId);
+          if (q) q.starred = !q.starred;
+          return d;
+        }),
+      recordQuestionOutcomes: (outcomes) =>
+        mutate((d) => {
+          if (!d.questionStats) d.questionStats = {};
+          const now = new Date().toISOString();
+          for (const { questionId, isCorrect } of outcomes || []) {
+            if (!questionId) continue;
+            const prev = d.questionStats[questionId] || {
+              wrongCount: 0,
+              correctCount: 0,
+              lastWrongAt: null,
+              mastered: false,
+            };
+            if (isCorrect) {
+              prev.correctCount = (prev.correctCount || 0) + 1;
+            } else {
+              prev.wrongCount = (prev.wrongCount || 0) + 1;
+              prev.lastWrongAt = now;
+              prev.mastered = false;
+            }
+            d.questionStats[questionId] = prev;
+          }
+          return d;
+        }),
+      markQuestionMastered: (questionId, mastered = true) =>
+        mutate((d) => {
+          if (!d.questionStats) d.questionStats = {};
+          if (d.questionStats[questionId]) {
+            d.questionStats[questionId].mastered = !!mastered;
+          }
           return d;
         }),
       mergeEnrichedQuestions: (testId, items, { overwrite = false } = {}) =>
@@ -259,6 +340,14 @@ export function AppProvider({ children }) {
           if (x) x.attempts.push(attempt);
           return d;
         }),
+      addMixAttempt: (attempt) =>
+        mutate((d) => {
+          if (!Array.isArray(d.mixAttempts)) d.mixAttempts = [];
+          d.mixAttempts.push(attempt);
+          return d;
+        }),
+      importTestPack: (pack, opts = {}) =>
+        mutate((d) => applyTestPackToDb(d, pack, opts)),
     }),
     [mutate]
   );
@@ -280,7 +369,7 @@ export function AppProvider({ children }) {
 
   if (!db) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#131314] text-[#9AA0A6]">…</div>
+      <div className="flex h-screen items-center justify-center bg-[#131314] text-[#9AA0A6]" />
     );
   }
 
@@ -301,6 +390,7 @@ export function AppProvider({ children }) {
     setTheme: (th) => actions.setSettings({ theme: th }),
     toggleTheme: () => actions.setSettings({ theme: themeName === 'dark' ? 'light' : 'dark' }),
     toggleLang: () => actions.setSettings({ lang: lang === 'tr' ? 'en' : 'tr' }),
+    toggleSound: () => actions.setSettings({ soundEnabled: settings?.soundEnabled === false }),
   };
 
   return (

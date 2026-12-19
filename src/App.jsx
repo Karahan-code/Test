@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useApp } from './i18n';
 import { countMissingEnrich, useImportQueue } from './importQueue';
 import { Sidebar } from './components/Sidebar';
@@ -10,19 +10,26 @@ import {
   FolderDeleteModal,
   HierarchicalMoveModal,
 } from './components/FolderModals';
-import { AppLogo, IconSidebar, IconBulb, IconClock } from './components/Icons';
+import { ManualTextImportModal } from './components/ManualTextImportModal';
+import { MixExamModal } from './components/MixExamModal';
+import { TestPackImportModal } from './components/TestPackImportModal';
+import { AppLogo, IconBulb, IconClock, IconSidebar } from './components/Icons';
 import { Dashboard } from './views/Dashboard';
 import { ImportView } from './views/ImportView';
 import { TestEditorView } from './views/TestEditorView';
 import { QuizView } from './views/QuizView';
 import { ResultsView } from './views/ResultsView';
 import { SettingsView } from './views/SettingsView';
+import { QuestionBankView } from './views/QuestionBankView';
+import { StatisticsView } from './views/StatisticsView';
+import { buildFolderPack, buildFullBackupPack, buildTestPack, parseTestPack, safeFileSlug } from './testpack';
+import { playClick, playComplete } from './sound';
 import { fmt2, formatDateTime, formatDuration, getDescendantFolderIds, isQuestionValid } from './utils';
 
 export default function App() {
-  const { db, c, t, lang, actions, settings, aiEnabled, toast } = useApp();
+  const { db, c, t, lang, actions, settings, aiEnabled, api, toast } = useApp();
   const { enqueueFile, enqueueTestEnrich } = useImportQueue();
-  const [view, setView] = useState('dashboard'); // dashboard | import | editor | quiz | results | settings
+  const [view, setView] = useState('dashboard'); // dashboard | starred | mistakes | stats | import | editor | quiz | results | settings
   const [scope, setScope] = useState({ type: 'all' });
   const [search, setSearch] = useState('');
   const [reviewJob, setReviewJob] = useState(null);
@@ -43,7 +50,90 @@ export default function App() {
     setView('import');
   };
 
-  // Window-level PDF drop: enqueues in background without blocking or forcing navigation
+  // .testpack Export & Import handlers (guaranteed zero API keys)
+  const exportPackPayload = useCallback(
+    async (pack, defaultName) => {
+      const content = JSON.stringify(pack, null, 2);
+      const res = await api.saveTestPackFile?.({ defaultName, content });
+      if (res?.ok) {
+        playComplete();
+        toast(t('packExportedToast'));
+      } else if (res && !res.cancelled && res.error) {
+        toast(String(res.error).slice(0, 140));
+      }
+    },
+    [api, t, toast]
+  );
+
+  const handleExportFullBackup = useCallback(async () => {
+    const ver = (await api.getAppVersion?.()) || '1.5.0';
+    const stamp = new Date().toISOString().slice(0, 10);
+    await exportPackPayload(buildFullBackupPack(db, ver), `Test-Backup-${stamp}.testpack`);
+  }, [api, db, exportPackPayload]);
+
+  const handleExportTestPack = useCallback(
+    async (test) => {
+      const ver = (await api.getAppVersion?.()) || '1.5.0';
+      await exportPackPayload(buildTestPack(test, db, ver), `${safeFileSlug(test.name)}.testpack`);
+    },
+    [api, db, exportPackPayload]
+  );
+
+  const handleExportFolderPack = useCallback(
+    async (folder) => {
+      const ver = (await api.getAppVersion?.()) || '1.5.0';
+      await exportPackPayload(buildFolderPack(folder.id, db, ver), `${safeFileSlug(folder.name)}.testpack`);
+    },
+    [api, db, exportPackPayload]
+  );
+
+  const openParsedPackText = useCallback(
+    (rawText, fileName, defaultFolderId = null) => {
+      const parsed = parseTestPack(rawText);
+      if (!parsed.ok) {
+        toast(t('packInvalidToast'));
+        return;
+      }
+      setModal({ type: 'importPack', fileName, parsed, defaultFolderId });
+    },
+    [t, toast]
+  );
+
+  const handleDropTestPackFile = useCallback(
+    async (file, defaultFolderId = null) => {
+      try {
+        const text = await file.text();
+        openParsedPackText(text, file.name, defaultFolderId);
+      } catch {
+        toast(t('packInvalidToast'));
+      }
+    },
+    [openParsedPackText, toast, t]
+  );
+
+  const handleImportPackDialog = useCallback(
+    async (defaultFolderId = null) => {
+      if (api.isElectron && typeof api.openTestPackFile === 'function') {
+        const res = await api.openTestPackFile();
+        if (res?.ok && res.content) {
+          openParsedPackText(res.content, res.fileName, defaultFolderId);
+        }
+        return;
+      }
+      // Browser preview fallback
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.testpack,.json,application/json';
+      input.onchange = () => {
+        const f = input.files?.[0];
+        if (f) handleDropTestPackFile(f, defaultFolderId);
+      };
+      input.click();
+    },
+    [api, openParsedPackText, handleDropTestPackFile]
+  );
+
+  // Window-level PDF & .testpack drop: enqueues PDFs in background, opens .testpack import modal
   useEffect(() => {
     const over = (e) => {
       if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
@@ -53,9 +143,14 @@ export default function App() {
       e.preventDefault();
       const files = Array.from(e.dataTransfer.files || []);
       if (!files.length) return;
-      if (view === 'import') return;
       const folderId = scope.type === 'folder' ? scope.id : null;
-      for (const f of files) enqueueFile(f, { folderId });
+      for (const f of files) {
+        if (/\.(?:testpack|json)$/i.test(f.name)) {
+          handleDropTestPackFile(f, folderId);
+        } else if (view !== 'import') {
+          enqueueFile(f, { folderId });
+        }
+      }
     };
     window.addEventListener('dragover', over);
     window.addEventListener('drop', drop);
@@ -63,7 +158,7 @@ export default function App() {
       window.removeEventListener('dragover', over);
       window.removeEventListener('drop', drop);
     };
-  }, [view, scope, enqueueFile]);
+  }, [view, scope, enqueueFile, handleDropTestPackFile]);
 
   const startSession = (opts) => {
     setSession({ ...opts, sid: Date.now() });
@@ -95,6 +190,8 @@ export default function App() {
       setView('editor');
     } else if (type === 'enrich') {
       requestEnrich(test);
+    } else if (type === 'exportPack') {
+      handleExportTestPack(test);
     } else {
       setModal({ type, test });
     }
@@ -107,6 +204,8 @@ export default function App() {
     else if (type === 'colorFolder') setModal({ type: 'colorFolder', folder });
     else if (type === 'moveFolder') setModal({ type: 'moveFolder', folder });
     else if (type === 'deleteFolder') setModal({ type: 'deleteFolder', folder });
+    else if (type === 'mixFolder') setModal({ type: 'mixExam', initialFolderId: folder?.id || null });
+    else if (type === 'exportFolderPack' && folder) handleExportFolderPack(folder);
   };
 
   const sessionTest = (id) => db.tests.find((x) => x.id === id);
@@ -119,7 +218,10 @@ export default function App() {
       <div className="drag flex h-10 flex-none items-center gap-2 pl-3 pr-40">
         {!inQuiz && (
           <button
-            onClick={() => actions.setSettings({ sidebarCollapsed: !settings.sidebarCollapsed })}
+            onClick={() => {
+              playClick();
+              actions.setSettings({ sidebarCollapsed: !settings.sidebarCollapsed });
+            }}
             title={settings.sidebarCollapsed ? t('expand') : t('collapse')}
             className={`no-drag rounded-lg p-1.5 ${c.ghostBtn}`}
           >
@@ -140,6 +242,7 @@ export default function App() {
             setSearch={setSearch}
             onImport={() => openImport(null)}
             onSettings={() => setView('settings')}
+            onNavigate={(nextView) => setView(nextView)}
             onOpenJobs={() => goDashboard({ type: 'all' })}
             onTestAction={onTestAction}
             onFolderAction={onFolderAction}
@@ -154,8 +257,18 @@ export default function App() {
               onReviewJob={(job) => openImport(job)}
               onTestAction={onTestAction}
               onFolderAction={onFolderAction}
+              onOpenMixExam={(folderId) => setModal({ type: 'mixExam', initialFolderId: folderId })}
+              onImportPackDialog={(folderId) => handleImportPackDialog(folderId)}
+              onDropTestPackFile={handleDropTestPackFile}
             />
           )}
+          {view === 'starred' && (
+            <QuestionBankView kind="starred" onStartPractice={startSession} />
+          )}
+          {view === 'mistakes' && (
+            <QuestionBankView kind="mistakes" onStartPractice={startSession} />
+          )}
+          {view === 'stats' && <StatisticsView />}
           {view === 'import' && (
             <ImportView
               key={importKey}
@@ -171,7 +284,12 @@ export default function App() {
             />
           )}
           {view === 'editor' && editTest && <TestEditorView key={editTest.id} test={editTest} onClose={() => goDashboard()} />}
-          {view === 'settings' && <SettingsView />}
+          {view === 'settings' && (
+            <SettingsView
+              onExportFullBackup={handleExportFullBackup}
+              onImportBackup={() => handleImportPackDialog(null)}
+            />
+          )}
           {view === 'quiz' && session && (
             <QuizView
               key={session.sid}
@@ -179,7 +297,8 @@ export default function App() {
               onExit={() => goDashboard()}
               onRequestEnrich={requestEnrich}
               onFinish={(attempt, questions) => {
-                actions.addAttempt(session.testId, attempt);
+                if (session.testId) actions.addAttempt(session.testId, attempt);
+                else actions.addMixAttempt(attempt);
                 setResult({ attempt, questions, session });
                 setView('results');
               }}
@@ -190,9 +309,13 @@ export default function App() {
               result={{ ...result, testName: result.session.testName }}
               onDashboard={() => goDashboard()}
               onRetake={() => {
-                const tst = sessionTest(result.session.testId);
-                if (!tst) return goDashboard();
-                startSession({ ...result.session, questions: tst.questions, kind: 'full' });
+                if (result.session.testId) {
+                  const tst = sessionTest(result.session.testId);
+                  if (!tst) return goDashboard();
+                  startSession({ ...result.session, questions: tst.questions, kind: 'full' });
+                } else {
+                  startSession({ ...result.session, questions: result.questions });
+                }
               }}
               onRetry={(subset) =>
                 startSession({
@@ -236,6 +359,30 @@ export default function App() {
           onConfirm={(mode) =>
             enqueueTestEnrich(modal.test, { mode, onOpenSettings: () => setView('settings') })
           }
+        />
+      )}
+      {modal?.type === 'textImport' && (
+        <ManualTextImportModal
+          title={modal.test.name}
+          questions={modal.test.questions}
+          onClose={() => setModal(null)}
+          onApply={(items, opts) => actions.mergeEnrichedQuestions(modal.test.id, items, opts)}
+        />
+      )}
+      {modal?.type === 'mixExam' && (
+        <MixExamModal
+          initialFolderId={modal.initialFolderId}
+          onClose={() => setModal(null)}
+          onStart={startSession}
+        />
+      )}
+      {modal?.type === 'importPack' && (
+        <TestPackImportModal
+          fileName={modal.fileName}
+          parsed={modal.parsed}
+          defaultFolderId={modal.defaultFolderId}
+          onClose={() => setModal(null)}
+          onImport={(pack, opts) => actions.importTestPack(pack, opts)}
         />
       )}
       {modal?.type === 'rename' && (
@@ -353,7 +500,10 @@ function ModeModal({ test, onClose, onBegin }) {
         {opts.map((o) => (
           <button
             key={o.id}
-            onClick={() => setMode(o.id)}
+            onClick={() => {
+              playClick();
+              setMode(o.id);
+            }}
             className={`flex w-full items-start gap-3 rounded-2xl border-2 p-4 text-left ${
               mode === o.id ? c.selectedBox : `${c.border} ${c.bg}`
             }`}

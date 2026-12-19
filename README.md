@@ -71,4 +71,30 @@ eklenecek v1.4.0
 1- icon.png ile açılış animasyonu oluşturulacak.
 2- testleri etiketleme özelliği olacak. etiketlerin renkleri değiştirilebilecek.
 4- klasör içi gruplandırma özelliği eklenecek.
+
+eklenecek v1.5.0
+1- fotoğraflarda gözüktüğü gibi 20 den fazla çok sorulu pdfleri eklerken en az 5 soruda hata yapıyor. Testleri ekleme hızı evet çok hızlı ama hata oranını düşürmek eklerken bir yandan baksın. 
+2- soru köklerini ayırmakta başarılı ama çoğu zaman "aşağıdakilerden hangisidir?" kalıbını ayrıca ayırıyor o hata düzeltilmeli.
+3- AI kullanmadan da testin üç noktalı ayarlarına "ipucu ve açıklama ekle" seçeneği daha eklensin. Metin olarak eklenen yazıdan örneğin :
+1. III. Selim dönemi ıslahatlarından olmayan hangisidir?
+
+İpucu: Doğru şıktaki kurum, vakıfları tek merkezden yönetmek üzere III. Selim'den sonraki padişah döneminde bakanlık (nezaret) düzeyinde kurulmuştur.
+Genel Açıklama: III. Selim, "Nizam-ı Cedit" programıyla özellikle askeri, teknik ve eğitim alanlarında sistemli yenilikler yapmıştır.
+Şıkların Nedeni:
+A) Yanlış: Mühendishane matbaası, yeni askeri okulların kitap ihtiyacını karşılamak için III. Selim döneminde açılmıştır.
+B) Doğru: Evkaf Vekaleti (Evkaf-ı Hümayun Nezareti), III. Selim döneminde değil, II. Mahmut döneminde (1826) kurulmuştur.
+C) Yanlış: Kara mühendisi ve topçu subayı yetiştiren Mühendishane-i Berr-i Hümayun 1795'te III. Selim tarafından açılmıştır.
+D) Yanlış: Daha önce açılan deniz mühendishanesi, III. Selim döneminde yeniden düzenlenip geliştirilmiştir.
+E) Yanlış: Mevcut teknik askeri ocakların Avrupa usulüne göre ıslahı III. Selim reformlarının temel parçasıdır.
+
+şeklindeki metini verdikten sonra soruların ipucusunu ve şık açıklamalarını otomatik yerleştirsin.
+4- Uygulamanın açılışta iconun gözüktüğü bir yükleme ekranı istiyorum.
+5- Uygulamada gezinirken basit ses efektleri istiyorum.
+
+
+eklenecek v1.6.0
+1- Otomatik güncelleme eklenecek
+2- "bu soru iptal edilmiştir" yazısı soru kökünde bulununca 1 tane şık eklenecek ve o doğru sayılacak.
+3- test 3 nokta ayarlarında testi tekrar tara özelliği eklenecek. Sadece hatalı bulunan sorular değiştirilecek.
+4- ipucu şık açılaması eklenen testin isminin yanına ufak bir "İpucu mevcut" tarzında -farklı da olabilir- o tarz bir yazı istiyorum.
 -->

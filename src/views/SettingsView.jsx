@@ -3,7 +3,18 @@ import { useApp } from '../i18n';
 import { PROVIDERS, getProviderMeta } from '../aiProviders';
 import { Btn, ConfirmModal, TopControls } from '../components/ui';
 import { ModelSelector } from '../components/ModelSelector';
-import { IconMoon, IconSun, IconEye, IconFolderOpen, IconTrash } from '../components/Icons';
+import { playClick } from '../sound';
+import {
+  IconDownload,
+  IconEye,
+  IconFolderOpen,
+  IconMoon,
+  IconSun,
+  IconTrash,
+  IconUpload,
+  IconVolume,
+  IconVolumeMute,
+} from '../components/Icons';
 
 function Section({ title, children, desc }) {
   const { c } = useApp();
@@ -37,7 +48,7 @@ function Seg({ options, value, onChange }) {
   );
 }
 
-export function SettingsPanel() {
+export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
   const { c, t, settings, actions, themeName, lang, setTheme, setLang, api, aiEnabled, toast } = useApp();
   const [showKey, setShowKey] = useState(false);
   const [status, setStatus] = useState(null);
@@ -45,8 +56,11 @@ export function SettingsPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [liveModels, setLiveModels] = useState({});
   const [dataPath, setDataPath] = useState('');
-  const [appVersion, setAppVersion] = useState('1.3.0');
+  const [appVersion, setAppVersion] = useState('1.5.0');
   const [confirmClearKeys, setConfirmClearKeys] = useState(false);
+
+  const soundEnabled = settings.soundEnabled !== false;
+  const soundVolume = typeof settings.soundVolume === 'number' ? settings.soundVolume : 40;
 
   const hasAnySavedKey = Object.values(settings.apiKeys || {}).some((k) => !!(k || '').trim());
 
@@ -149,7 +163,10 @@ export function SettingsPanel() {
             <div className={`mb-2 text-xs font-medium ${c.sub}`}>{t('theme')}</div>
             <Seg
               value={themeName}
-              onChange={setTheme}
+              onChange={(v) => {
+                playClick();
+                setTheme(v);
+              }}
               options={[
                 { id: 'dark', label: t('themeDark'), icon: <IconMoon size={15} /> },
                 { id: 'light', label: t('themeLight'), icon: <IconSun size={15} /> },
@@ -160,11 +177,49 @@ export function SettingsPanel() {
             <div className={`mb-2 text-xs font-medium ${c.sub}`}>{t('language')}</div>
             <Seg
               value={lang}
-              onChange={setLang}
+              onChange={(v) => {
+                playClick();
+                setLang(v);
+              }}
               options={[
                 { id: 'en', label: 'English' },
                 { id: 'tr', label: 'Türkçe' },
               ]}
+            />
+          </div>
+        </div>
+
+        {/* Subtle Web Audio Sound Effects Controls */}
+        <div className={`flex flex-wrap items-center gap-x-10 gap-y-4 border-t pt-4 ${c.border}`}>
+          <div>
+            <div className={`mb-2 text-xs font-medium ${c.sub}`}>{t('soundEffects')}</div>
+            <Seg
+              value={soundEnabled ? 'on' : 'off'}
+              onChange={(v) => {
+                actions.setSettings({ soundEnabled: v === 'on' });
+                if (v === 'on') setTimeout(() => playClick(), 25);
+              }}
+              options={[
+                { id: 'on', label: t('soundOn'), icon: <IconVolume size={15} /> },
+                { id: 'off', label: t('soundOff'), icon: <IconVolumeMute size={15} /> },
+              ]}
+            />
+          </div>
+          <div className="min-w-[200px] flex-1 max-w-xs">
+            <div className="mb-2 flex items-center justify-between text-xs font-medium">
+              <span className={c.sub}>{t('soundVolume')}</span>
+              <span className={`tabular-nums font-semibold ${c.text}`}>{soundVolume}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              disabled={!soundEnabled}
+              value={soundVolume}
+              onChange={(e) => actions.setSettings({ soundVolume: Number(e.target.value) })}
+              onMouseUp={() => playClick()}
+              className="h-2 w-full cursor-pointer accent-[#4285F4] disabled:opacity-40"
             />
           </div>
         </div>
@@ -382,6 +437,24 @@ export function SettingsPanel() {
               </Btn>
             )}
           </div>
+
+          {(onExportFullBackup || onImportBackup) && (
+            <div className={`space-y-2 border-t pt-4 ${c.border}`}>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {onExportFullBackup && (
+                  <Btn kind="outline" onClick={onExportFullBackup}>
+                    <IconDownload size={15} /> {t('exportFullBackup')}
+                  </Btn>
+                )}
+                {onImportBackup && (
+                  <Btn kind="outline" onClick={onImportBackup}>
+                    <IconUpload size={15} /> {t('importBackupBtn')}
+                  </Btn>
+                )}
+              </div>
+              <p className={`text-xs ${c.sub}`}>{t('packZeroKeysNote')}</p>
+            </div>
+          )}
         </Section>
       )}
 
@@ -411,7 +484,7 @@ export function SettingsPanel() {
   );
 }
 
-export function SettingsView() {
+export function SettingsView({ onExportFullBackup, onImportBackup }) {
   const { c, t } = useApp();
   return (
     <div className="flex h-full flex-col">
@@ -421,7 +494,7 @@ export function SettingsView() {
       </header>
       <div className="flex-1 overflow-y-auto px-8 pb-10">
         <div className="mx-auto max-w-3xl">
-          <SettingsPanel />
+          <SettingsPanel onExportFullBackup={onExportFullBackup} onImportBackup={onImportBackup} />
         </div>
       </div>
     </div>

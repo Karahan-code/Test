@@ -14,14 +14,17 @@ import {
   IconGridLarge,
   IconHome,
   IconList,
+  IconPackage,
   IconPlay,
   IconPlus,
+  IconShuffle,
   IconSort,
   IconTable,
   IconTiles,
   IconUpload,
   IconX,
 } from '../components/Icons';
+import { playClick } from '../sound';
 import {
   canMoveFolder,
   countSubtreeTests,
@@ -38,7 +41,17 @@ export function latestAttempt(test) {
   return list.length ? list[list.length - 1] : null;
 }
 
-export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, onFolderAction }) {
+export function Dashboard({
+  scope,
+  setScope,
+  search,
+  onReviewJob,
+  onTestAction,
+  onFolderAction,
+  onOpenMixExam,
+  onImportPackDialog,
+  onDropTestPackFile,
+}) {
   const { db, c, t, lang, settings, actions, scoring } = useApp();
   const { jobs, enrichJobs, enqueueFile, cancelJob, cancelEnrichJob, removeJob } = useImportQueue();
   const fileRef = useRef(null);
@@ -120,7 +133,13 @@ export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, 
 
   const pickFiles = (fileList) => {
     const arr = Array.from(fileList || []);
-    for (const file of arr) enqueueFile(file, { folderId: targetFolderId });
+    for (const file of arr) {
+      if (/\.(?:testpack|json)$/i.test(file.name)) {
+        onDropTestPackFile?.(file, targetFolderId);
+      } else {
+        enqueueFile(file, { folderId: targetFolderId });
+      }
+    }
   };
 
   const createSample = () =>
@@ -224,9 +243,9 @@ export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, 
           <TopControls />
         </div>
 
-        {/* Explorer Toolbar: New Folder/Subfolder + Sort + 4-Mode View Switcher */}
+        {/* Explorer Toolbar: New Folder/Subfolder + Mix Exam + Import Pack + Sort + 4-Mode View Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {scope.type !== 'unfiled' && (
               <Btn
                 kind="outline"
@@ -238,6 +257,21 @@ export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, 
                 <IconFolderPlus size={15} /> {currentFolder ? t('newSubfolder') : t('newFolder')}
               </Btn>
             )}
+            <Btn
+              kind="outline"
+              className="!px-3.5 !py-1.5 text-xs"
+              disabled={db.tests.length === 0}
+              onClick={() => onOpenMixExam?.(currentFolder ? currentFolder.id : null)}
+            >
+              <IconShuffle size={14} /> {t('mixExam')}
+            </Btn>
+            <Btn
+              kind="outline"
+              className="!px-3.5 !py-1.5 text-xs"
+              onClick={() => onImportPackDialog?.(targetFolderId)}
+            >
+              <IconPackage size={14} /> {t('importPackToolbar')}
+            </Btn>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -246,7 +280,10 @@ export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, 
               <IconSort size={14} className={c.sub} />
               <select
                 value={sortBy}
-                onChange={(e) => actions.setSettings({ sortBy: e.target.value, sortDir: 'asc' })}
+                onChange={(e) => {
+                  playClick();
+                  actions.setSettings({ sortBy: e.target.value, sortDir: 'asc' });
+                }}
                 aria-label={t('sortLabel')}
                 className={`bg-transparent text-xs font-medium outline-none ${c.text}`}
               >
@@ -275,7 +312,10 @@ export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, 
                     key={vm.id}
                     type="button"
                     title={vm.label}
-                    onClick={() => actions.setSettings({ viewMode: vm.id })}
+                    onClick={() => {
+                      playClick();
+                      actions.setSettings({ viewMode: vm.id });
+                    }}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                       active ? c.primaryBtn : c.ghostBtn
                     }`}
@@ -322,7 +362,7 @@ export function Dashboard({ scope, setScope, search, onReviewJob, onTestAction, 
             ref={fileRef}
             type="file"
             multiple
-            accept="application/pdf,.pdf"
+            accept="application/pdf,.pdf,.testpack,application/json"
             className="hidden"
             onChange={(e) => {
               pickFiles(e.target.files);
@@ -546,6 +586,9 @@ function computeJobStage(job, t) {
       stageLabel = t('stageAiExtract');
       pct = 50;
     }
+  } else if (job.stage === 'verifying') {
+    stageLabel = t('stageVerifying', { cur: p.current || 1, tot: p.total || 1 });
+    pct = p.total ? Math.max(70, Math.min(97, Math.round(70 + (p.current / p.total) * 27))) : 85;
   } else if (job.stage === 'enriching') {
     stageLabel = t('stageEnriching', { done: p.done || 0, total: p.total || 0 });
     pct = p.total ? Math.max(30, Math.min(96, Math.round((p.done / p.total) * 100))) : 70;
@@ -724,8 +767,11 @@ function FolderCard({ folder, isDragOver, dropProps, onOpen, onAction }) {
         e.dataTransfer.effectAllowed = 'move';
       }}
       {...dropProps}
-      onClick={onOpen}
-      style={{ borderTopWidth: 3, borderTopColor: color }}
+      onClick={() => {
+        playClick();
+        onOpen();
+      }}
+      style={{ borderTopWidth: 2, borderTopColor: color }}
       className={`group flex cursor-pointer items-center gap-3.5 rounded-2xl border p-4 transition-colors ${
         isDragOver ? c.dropActive : `${c.card} ${c.border} ${c.borderHover}`
       }`}

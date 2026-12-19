@@ -12,7 +12,7 @@ const dark = {
   text: 'text-[#E8EAED]',
   sub: 'text-[#9AA0A6]',
   subHover: 'hover:text-[#E8EAED]',
-  sidebar: 'bg-[#1A1B1E]',
+  sidebar: 'bg-[#18191C]',
   sideActive: 'bg-[#2A2D33]',
   sideHover: 'hover:bg-[#25272B]',
   input: 'bg-[#131314] border-[#2D2F33] text-[#E8EAED] placeholder-[#9AA0A6] focus:border-[#4285F4]',

@@ -2,12 +2,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
+  signalAppReady: () => ipcRenderer.invoke('app:ready'),
   loadDb: () => ipcRenderer.invoke('db:load'),
   saveDb: (db) => ipcRenderer.invoke('db:save', db),
   getDataPath: () => ipcRenderer.invoke('db:path'),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   openDataFolder: () => ipcRenderer.invoke('db:openFolder'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  saveTestPackFile: (payload) => ipcRenderer.invoke('pack:saveFile', payload),
+  openTestPackFile: () => ipcRenderer.invoke('pack:openFile'),
   parsePdf: (payload) => ipcRenderer.invoke('pdf:parse', payload),
   cancelPdfJob: (jobId) => ipcRenderer.invoke('pdf:cancel', jobId),
   onPdfProgress: (cb) => {
