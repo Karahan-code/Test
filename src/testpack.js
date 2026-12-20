@@ -1,6 +1,9 @@
 /**
  * .testpack backup & sharing engine.
- * SECURITY GUARANTEE: Never serializes or imports API keys, encrypted keys, or AI credentials.
+ * SECURITY GUARANTEE:
+ *  - NEVER serializes or imports API keys, encrypted keys, or AI credentials.
+ *  - STRIPS local absolute `sourcePdfPath` from exported tests so no local user paths leak.
+ *  - PRESERVES cropped `questionImage`, `optionImages`, `userNote`, `isCancelled`, `starred`, hints & explanations.
  */
 import { cleanQuestion, DEFAULT_FOLDER_COLOR, getDescendantFolderIds, uid } from './utils.js';
 
@@ -43,10 +46,10 @@ function sanitizeTest(tst, { includeAttempts = true } = {}) {
     name: String(tst.name || 'Test').trim() || 'Test',
     folderId: tst.folderId ? String(tst.folderId) : null,
     createdAt: tst.createdAt || new Date().toISOString(),
-    questions: (Array.isArray(tst.questions) ? tst.questions : []).map((q) => ({
-      ...cleanQuestion(q),
-      starred: !!q.starred,
-    })),
+    // Explicitly omit local absolute `sourcePdfPath` during export/import!
+    sourceBookletLabel: typeof tst.sourceBookletLabel === 'string' ? tst.sourceBookletLabel : '',
+    sourceBookletIndex: Number.isInteger(tst.sourceBookletIndex) ? tst.sourceBookletIndex : 0,
+    questions: (Array.isArray(tst.questions) ? tst.questions : []).map((q) => cleanQuestion(q)),
     attempts: includeAttempts && Array.isArray(tst.attempts) ? tst.attempts.map(sanitizeAttempt) : [],
   };
 }
@@ -72,15 +75,15 @@ function pickStatsForTests(tests, questionStats) {
   return out;
 }
 
-/** Export complete library backup (ZERO API keys / credentials ever included). */
-export function buildFullBackupPack(db, appVersion = '1.5.0') {
+/** Export complete library backup (ZERO API keys / local file paths ever included). */
+export function buildFullBackupPack(db, appVersion = '1.6.0') {
   const folders = (db.folders || []).map(sanitizeFolder);
   const tests = (db.tests || []).map((t) => sanitizeTest(t, { includeAttempts: true }));
   const questionStats = pickStatsForTests(tests, db.questionStats);
   const mixAttempts = (db.mixAttempts || []).map(sanitizeAttempt);
   return {
     format: 'testpack',
-    schemaVersion: 1,
+    schemaVersion: 2,
     appVersion,
     kind: 'full',
     exportedAt: new Date().toISOString(),
@@ -91,16 +94,17 @@ export function buildFullBackupPack(db, appVersion = '1.5.0') {
     scoring: {
       maxScore: Number(db.settings?.maxScore) > 0 ? Number(db.settings.maxScore) : 100,
       penaltyRule: Number(db.settings?.penaltyRule) >= 0 ? Number(db.settings.penaltyRule) : 4,
+      examPreset: db.settings?.examPreset || 'custom',
     },
   };
 }
 
-/** Export a single test cleanly for sharing (hints, explanations, starred preserved; zero API keys). */
-export function buildTestPack(test, db, appVersion = '1.5.0') {
+/** Export a single test cleanly for sharing (hints, explanations, images, notes, starred preserved; zero API keys/paths). */
+export function buildTestPack(test, db, appVersion = '1.6.0') {
   const clean = sanitizeTest({ ...test, folderId: null }, { includeAttempts: false });
   return {
     format: 'testpack',
-    schemaVersion: 1,
+    schemaVersion: 2,
     appVersion,
     kind: 'test',
     exportedAt: new Date().toISOString(),
@@ -111,8 +115,8 @@ export function buildTestPack(test, db, appVersion = '1.5.0') {
   };
 }
 
-/** Export a folder, its nested subfolders, and all tests inside (zero API keys). */
-export function buildFolderPack(folderId, db, appVersion = '1.5.0') {
+/** Export a folder, its nested subfolders, and all tests inside (zero API keys/paths). */
+export function buildFolderPack(folderId, db, appVersion = '1.6.0') {
   const descendants = getDescendantFolderIds(db.folders || [], folderId);
   const folders = (db.folders || [])
     .filter((f) => descendants.has(f.id))
@@ -123,7 +127,7 @@ export function buildFolderPack(folderId, db, appVersion = '1.5.0') {
 
   return {
     format: 'testpack',
-    schemaVersion: 1,
+    schemaVersion: 2,
     appVersion,
     kind: 'folder',
     exportedAt: new Date().toISOString(),
@@ -134,7 +138,7 @@ export function buildFolderPack(folderId, db, appVersion = '1.5.0') {
   };
 }
 
-/** Safely parses & validates a .testpack / JSON string. Strips any unexpected credential fields. */
+/** Safely parses & validates a .testpack / JSON string. Strips any unexpected credential fields or local paths. */
 export function parseTestPack(rawText) {
   try {
     const raw = JSON.parse(String(rawText || ''));
@@ -172,6 +176,7 @@ export function parseTestPack(rawText) {
         ? {
             maxScore: Number(raw.scoring.maxScore) > 0 ? Number(raw.scoring.maxScore) : 100,
             penaltyRule: Number(raw.scoring.penaltyRule) >= 0 ? Number(raw.scoring.penaltyRule) : 4,
+            examPreset: raw.scoring.examPreset || 'custom',
           }
         : null;
 
@@ -220,6 +225,7 @@ export function applyTestPackToDb(db, pack, { mode = 'merge', targetFolderId = n
     }));
     next.tests = pack.tests.map((t) => ({
       ...t,
+      sourcePdfPath: '',
       folderId: t.folderId && validFolderIds.has(t.folderId) ? t.folderId : null,
     }));
     next.questionStats = { ...(pack.questionStats || {}) };
@@ -227,6 +233,7 @@ export function applyTestPackToDb(db, pack, { mode = 'merge', targetFolderId = n
     if (pack.scoring) {
       next.settings.maxScore = pack.scoring.maxScore;
       next.settings.penaltyRule = pack.scoring.penaltyRule;
+      if (pack.scoring.examPreset) next.settings.examPreset = pack.scoring.examPreset;
     }
     return next;
   }
@@ -287,6 +294,7 @@ export function applyTestPackToDb(db, pack, { mode = 'merge', targetFolderId = n
     next.tests.push({
       ...tst,
       id: newTestId,
+      sourcePdfPath: '',
       folderId: mappedFolder,
       questions: newQuestions,
       attempts: newAttempts,

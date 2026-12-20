@@ -12,7 +12,7 @@
  *    flexible keys (booklets/tests/questions/root array, correct/correctIndex), and raw diagnostics.
  */
 
-const { formatQuestionStem, isGarbledText, loadMupdf } = require('./parser.cjs');
+const { formatQuestionStem, isGarbledText, CANCELLED_Q_RE, loadMupdf } = require('./parser.cjs');
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
@@ -594,9 +594,40 @@ function resolveCorrectLetter(q, options) {
 
 function normalizeQuestion(q, i) {
   const hasImageFlag = !!q.hasImage || !!q.has_image;
-  const options = normalizeOptions(q.options ?? q.choices, hasImageFlag);
-  const correct = resolveCorrectLetter(q, options);
   const stem = formatQuestionStem(str(q.text ?? q.question ?? q.stem));
+  const rawOptions = normalizeOptions(q.options ?? q.choices, hasImageFlag);
+  const cancelled =
+    !!q.isCancelled ||
+    !!q.is_cancelled ||
+    CANCELLED_Q_RE.test(stem) ||
+    rawOptions.some((o) => CANCELLED_Q_RE.test(o.text));
+
+  if (cancelled) {
+    const isTr = /[çğıöşüÇĞİÖŞÜ]|iptal|soru/i.test(stem + ' ' + rawOptions.map((o) => o.text).join(' '));
+    return {
+      number: Number(q.number ?? q.num ?? q.id) || i + 1,
+      text: stem || (isTr ? 'Bu soru iptal edilmiştir.' : 'This question was cancelled.'),
+      options: [
+        {
+          key: 'A',
+          text: isTr
+            ? 'Bu soru iptal edilmiştir (Doğru kabul edilir)'
+            : 'This question was cancelled (Counted as correct)',
+          explanation: '',
+        },
+      ],
+      correct: 'A',
+      hint: str(q.hint),
+      explanation: str(q.explanation),
+      correctInferred: false,
+      isCancelled: true,
+      hasImage: false,
+      possibleOcrError: false,
+    };
+  }
+
+  const options = rawOptions;
+  const correct = resolveCorrectLetter(q, options);
   const hasImage = hasImageFlag || options.some((o) => !o.text);
   const possibleOcrError = isGarbledText(stem) || options.some((o) => isGarbledText(o.text));
 
@@ -608,6 +639,7 @@ function normalizeQuestion(q, i) {
     hint: str(q.hint),
     explanation: str(q.explanation),
     correctInferred: !!q.correctInferred,
+    isCancelled: false,
     hasImage,
     possibleOcrError,
   };
@@ -641,7 +673,7 @@ function normalizeBookletsResponse(out, fallbackTitle, rawPreview = '', httpStat
       const qArr = Array.isArray(b?.questions) ? b.questions : Array.isArray(b?.items) ? b.items : [];
       const questions = qArr
         .map((q, i) => normalizeQuestion(q, i))
-        .filter((q) => q.text && q.options.length >= 2)
+        .filter((q) => q.text && (q.isCancelled ? q.options.length >= 1 : q.options.length >= 2))
         .sort((a, b2) => a.number - b2.number);
       const hasImageCount = questions.filter((q) => q.hasImage).length;
       const missingKeyCount = questions.filter((q) => !q.correct).length;
@@ -686,7 +718,8 @@ RULES:
 4. Answer keys: Read horizontal two-row tables ("1 2 3 ... 20" above "A B A D ...") AND classic keys ("1-A", "1. A"). Match each question to its exact answer key letter ("correct": "A"-"E", or null if no answer key exists).
 5. Multiple booklets: If the PDF has multiple booklets (e.g., "A Grubu" + A key, then "B Grubu" + B key), put each booklet in its own entry inside "booklets" with its label ("A Grubu", "B Grubu").
 6. Visual/icon questions: If a question stem or options contain icons/images, set "hasImage": true and describe any icon options concisely.
-7. Speed: Do NOT generate hints or explanations in this step—only extract questions, options, correct answers, and hasImage.
+7. Cancelled questions: If a question says "Bu soru iptal edilmiştir" / "This question was cancelled", set "isCancelled": true, "correct": "A", and provide a single option explaining it was cancelled.
+8. Speed: Do NOT generate hints or explanations in this step—only extract questions, options, correct answers, isCancelled, and hasImage.
 
 Return ONLY valid JSON:
 {

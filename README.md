@@ -93,8 +93,19 @@ E) Yanlış: Mevcut teknik askeri ocakların Avrupa usulüne göre ıslahı III.
 
 
 eklenecek v1.6.0
-1- Otomatik güncelleme eklenecek
+1- Otomatik güncelleme eklenecek github üzerinden.
 2- "bu soru iptal edilmiştir" yazısı soru kökünde bulununca 1 tane şık eklenecek ve o doğru sayılacak.
 3- test 3 nokta ayarlarında testi tekrar tara özelliği eklenecek. Sadece hatalı bulunan sorular değiştirilecek.
-4- ipucu şık açılaması eklenen testin isminin yanına ufak bir "İpucu mevcut" tarzında -farklı da olabilir- o tarz bir yazı istiyorum.
+4- ipucu şık açılaması eklenen testin isminin yanına ufak bir "İpucu mevcut" tarzında -farklı da olabilir- o tarz bir yazı, etiket istiyorum.
+5- Hata defterinde hepsini öğrendim tuşu olacak.
+6- İstatistikler sekmesi çalışma olmasa bile grafiler boş olarak gözüksün.
+7- Eklenen ipucu metin bloğunu düzenleme seçeneği eklenecek.
+8- soru ve şıkları sesli okutma özelliği.
+
+eklenecek v1.7.0
+1- Uygulamada gezinirken geri dönme tuşu olacak.
+2- Klasör hover animasyonu kutunun renginde olacak.
+3- Soldaki dropdown menüsü aniden açılıp kapanmayacak animasyonlu olacak.
+4- Soldaki dropdown menüsünde birden fazla klasörlerin içeriği açılabilecek ve açılışı animasyonlu olacak.
+
 -->

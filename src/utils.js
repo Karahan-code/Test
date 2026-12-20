@@ -60,6 +60,33 @@ export function countSubtreeTests(folders, tests, folderId) {
   return tests.filter((t) => t.folderId && ids.has(t.folderId)).length;
 }
 
+/** Computes hint & explanation coverage for a saved test ("Hints ready" / "Hints · 12/20"). */
+export function getTestHintCoverage(test) {
+  const qs = Array.isArray(test?.questions) ? test.questions : [];
+  const total = qs.length;
+  let hints = 0;
+  let explanations = 0;
+  let covered = 0;
+  for (const q of qs) {
+    const hasHint = !!String(q.hint || '').trim();
+    const hasExpl =
+      !!String(q.explanation || '').trim() ||
+      (Array.isArray(q.options) && q.options.some((o) => !!String(o.explanation || '').trim()));
+    if (hasHint) hints++;
+    if (hasExpl) explanations++;
+    if (hasHint || hasExpl) covered++;
+  }
+  return {
+    total,
+    covered,
+    hints,
+    explanations,
+    full: total > 0 && covered === total,
+    partial: covered > 0 && covered < total,
+    hasAny: covered > 0,
+  };
+}
+
 /** Fisher-Yates shuffle (returns a new shuffled array). */
 export function shuffleArray(list) {
   const arr = [...list];
@@ -71,24 +98,28 @@ export function shuffleArray(list) {
 }
 
 /**
- * Safely shuffles a question's options while remapping `correct` and keeping each option's
- * individual explanation bound 1:1 with its option text.
+ * Safely shuffles a question's options while remapping `correct`, keeping each option's
+ * individual explanation AND optional `optionImages[idx]` bound 1:1 with its option.
  */
 export function shuffleQuestionOptions(question) {
-  if (!question?.options?.length) return question;
-  const tagged = question.options.map((o) => ({
+  if (!question?.options?.length || question.isCancelled || question.options.length < 2) return question;
+  const origImages = question.optionImages || {};
+  const tagged = question.options.map((o, idx) => ({
     text: o.text,
     explanation: o.explanation || '',
+    image: origImages[idx] || origImages[String(idx)] || '',
     wasCorrect: o.key === question.correct,
   }));
   const shuffled = shuffleArray(tagged);
   let nextCorrect = null;
+  const nextImages = {};
   const options = shuffled.map((item, idx) => {
     const key = LETTERS[idx] || String.fromCharCode(65 + idx);
     if (item.wasCorrect) nextCorrect = key;
+    if (item.image) nextImages[idx] = item.image;
     return { key, text: item.text, explanation: item.explanation };
   });
-  return { ...question, options, correct: nextCorrect };
+  return { ...question, options, optionImages: nextImages, correct: nextCorrect };
 }
 
 /**
@@ -182,7 +213,6 @@ export function formatStemForDisplay(rawStem) {
   }
 
   // 3. Strictly CASE-SENSITIVE capitalized Turkish prompt transitions (NEVER lowercase "aşağıdakilerden")
-  //    AND ONLY when immediately preceded by terminal punctuation (. ? ! : ” ") or an itemized line.
   const capTransition =
     '(?:Yukar[ıi]dakilerden|Yukar[ıi]da(?:\\s+verilen(?:lere)?)?|Yukar[ıi]daki(?:\\s+(?:c[üu]mlede|ifadeler|bilgiler|[öo]nc[üu]ller|maddeler|a[çc][ıi]klama|metinde|par[çc]ada))?|Buna\\s+g[öo]re|Bu\\s+(?:bilgilere|a[çc][ıi]klamaya|par[çc]aya|metne|verilere|geli[şs]melere)\\s+g[öo]re|A[şs]a[ğg][ıi]dakilerden)';
   s = s.replace(new RegExp(`([.?!:”"])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
@@ -191,15 +221,22 @@ export function formatStemForDisplay(rawStem) {
   return s.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/** Detects structural/OCR issues on a question (used for Import Review issue filter bar). */
+/** Detects structural/OCR issues on a question (excludes cancelled questions from <4 options rule). */
 export function getQuestionIssues(q, expectedMinOpts = 4) {
   const issues = [];
   if (!q) return ['empty_stem'];
   const stem = String(q.text || '').trim();
   if (!stem || stem.length < 3) issues.push('empty_stem');
   const opts = Array.isArray(q.options) ? q.options : [];
+  if (q.isCancelled) {
+    if (opts.length < 1) issues.push('few_options');
+    if (!q.correct || !opts.some((o) => o.key === q.correct)) issues.push('missing_correct');
+    return issues;
+  }
   if (opts.length < Math.min(4, expectedMinOpts)) issues.push('few_options');
-  if (!q.hasImage && opts.some((o) => !String(o.text || '').trim())) issues.push('missing_option_slot');
+  if (!q.hasImage && opts.some((o, i) => !String(o.text || '').trim() && !q.optionImages?.[i])) {
+    issues.push('missing_option_slot');
+  }
   if (/(?:^|\s)[B-E]\)\s+\S/.test(stem) && /(?:^|\s)[C-E]\)\s+\S/.test(stem)) {
     issues.push('inline_options_in_stem');
   }
@@ -259,14 +296,25 @@ export const blankQuestion = () => ({
   hint: '',
   explanation: '',
   starred: false,
+  isCancelled: false,
+  sourcePageIndex: null,
+  questionImage: '',
+  optionImages: {},
+  userNote: '',
 });
 
-export const isQuestionValid = (q) =>
-  !!q.text.trim() &&
-  q.options.length >= 2 &&
-  (q.hasImage || q.options.every((o) => o.text.trim())) &&
-  !!q.correct &&
-  q.options.some((o) => o.key === q.correct);
+export const isQuestionValid = (q) => {
+  if (!q || !String(q.text || '').trim()) return false;
+  if (q.isCancelled) {
+    return q.options?.length >= 1 && !!q.correct && q.options.some((o) => o.key === q.correct);
+  }
+  return (
+    q.options.length >= 2 &&
+    (q.hasImage || q.options.every((o, i) => o.text.trim() || !!q.optionImages?.[i])) &&
+    !!q.correct &&
+    q.options.some((o) => o.key === q.correct)
+  );
+};
 
 /** Keep only fields we persist; ensure ids and letter keys. */
 export function cleanQuestion(q) {
@@ -275,6 +323,15 @@ export function cleanQuestion(q) {
     text: (o.text || '').trim(),
     explanation: (o.explanation || '').trim(),
   }));
+  const cleanOptImages = {};
+  if (q.optionImages && typeof q.optionImages === 'object') {
+    for (let i = 0; i < options.length; i++) {
+      const img = q.optionImages[i] || q.optionImages[String(i)];
+      if (typeof img === 'string' && img.startsWith('data:image/')) {
+        cleanOptImages[i] = img;
+      }
+    }
+  }
   return {
     id: q.id || uid(),
     text: (q.text || '').trim(),
@@ -284,8 +341,13 @@ export function cleanQuestion(q) {
     explanation: (q.explanation || '').trim(),
     flagged: !!q.flagged,
     starred: !!q.starred,
+    isCancelled: !!q.isCancelled,
     hasImage: !!q.hasImage,
     possibleOcrError: !!q.possibleOcrError,
+    sourcePageIndex: Number.isInteger(q.sourcePageIndex) ? q.sourcePageIndex : null,
+    questionImage: typeof q.questionImage === 'string' && q.questionImage.startsWith('data:image/') ? q.questionImage : '',
+    optionImages: cleanOptImages,
+    userNote: (q.userNote || '').trim(),
   };
 }
 
@@ -299,6 +361,11 @@ export function sampleQuestions(lang) {
     hint,
     explanation,
     starred: false,
+    isCancelled: false,
+    sourcePageIndex: null,
+    questionImage: '',
+    optionImages: {},
+    userNote: '',
   });
   return tr
     ? [

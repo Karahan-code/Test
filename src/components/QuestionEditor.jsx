@@ -3,7 +3,8 @@ import { useApp } from '../i18n';
 import { LETTERS, blankQuestion, formatStemForDisplay } from '../utils';
 import { enrichWithAI } from '../ai';
 import { Btn } from './ui';
-import { IconPlus, IconSparkles, IconTrash, IconCheck, IconFlag, IconImage } from './Icons';
+import { ImageLightbox } from './ImageLightbox';
+import { IconBan, IconCheck, IconCrop, IconFlag, IconImage, IconPlus, IconSparkles, IconTrash } from './Icons';
 
 function Field({ label, children }) {
   const { c } = useApp();
@@ -15,8 +16,9 @@ function Field({ label, children }) {
   );
 }
 
-export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlighted = false }) {
+export function QuestionEditor({ q, index, onChange, onDelete, onOpenPdfCrop, cardId, highlighted = false }) {
   const { c, t } = useApp();
+  const [zoomImg, setZoomImg] = useState('');
   const inputCls = `w-full rounded-xl border px-3 py-2 text-sm outline-none ${c.input}`;
   const set = (patch) => onChange({ ...q, ...patch });
 
@@ -27,10 +29,23 @@ export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlight
     if (q.options.length <= 2) return;
     const removedKey = q.options[i].key;
     const options = q.options.filter((_, idx) => idx !== i).map((o, idx) => ({ ...o, key: LETTERS[idx] }));
+    const nextOptImgs = {};
+    let ni = 0;
+    for (let oi = 0; oi < q.options.length; oi++) {
+      if (oi === i) continue;
+      if (q.optionImages?.[oi]) nextOptImgs[ni] = q.optionImages[oi];
+      ni++;
+    }
     let correct = q.correct;
     if (correct === removedKey) correct = null;
     else if (correct && correct > removedKey) correct = String.fromCharCode(correct.charCodeAt(0) - 1);
-    set({ options, correct });
+    set({ options, optionImages: nextOptImgs, correct });
+  };
+
+  const removeOptionImage = (i) => {
+    const next = { ...(q.optionImages || {}) };
+    delete next[i];
+    set({ optionImages: next });
   };
 
   const addOpt = () => {
@@ -45,18 +60,27 @@ export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlight
         highlighted ? `border-[#F59E0B] ring-2 ring-[#F59E0B]` : c.border
       }`}
     >
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className={`text-sm font-semibold ${c.text}`}>{t('questionN', { n: index + 1 })}</span>
+          {q.isCancelled && (
+            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${c.warnBox}`}>
+              <IconBan size={12} /> {t('cancelledQuestionBadge')}
+            </span>
+          )}
           {!q.correct && (
             <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${c.warnBox}`}>
               {t('missingCorrect')}
             </span>
           )}
           {q.hasImage && (
-            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${c.hintBox} ${c.hintText}`}>
+            <button
+              type="button"
+              onClick={() => onOpenPdfCrop?.(q, index)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-80 ${c.hintBox} ${c.hintText}`}
+            >
               <IconImage size={12} /> {t('containsImage')}
-            </span>
+            </button>
           )}
           {q.possibleOcrError && (
             <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${c.warnBox}`}>
@@ -65,11 +89,23 @@ export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlight
           )}
           {q.flagged && <IconFlag size={14} className={c.dangerText} />}
         </div>
-        {onDelete && (
-          <button onClick={onDelete} title={t('deleteQuestion')} className={`rounded-full p-1.5 ${c.ghostBtn}`}>
-            <IconTrash size={16} />
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {onOpenPdfCrop && (
+            <button
+              type="button"
+              onClick={() => onOpenPdfCrop(q, index)}
+              title={t('viewPdfPage')}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${c.outlineBtn}`}
+            >
+              <IconCrop size={12} /> {t('viewPdfPage')}
+            </button>
+          )}
+          {onDelete && (
+            <button onClick={onDelete} title={t('deleteQuestion')} className={`rounded-full p-1.5 ${c.ghostBtn}`}>
+              <IconTrash size={16} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="space-y-3">
@@ -86,9 +122,29 @@ export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlight
           />
         </Field>
 
+        {q.questionImage && (
+          <div className="flex items-start gap-2.5">
+            <img
+              src={q.questionImage}
+              alt={t('questionImageTarget')}
+              onClick={() => setZoomImg(q.questionImage)}
+              className={`max-h-36 cursor-zoom-in rounded-xl border object-contain ${c.border}`}
+            />
+            <button
+              type="button"
+              onClick={() => set({ questionImage: '' })}
+              title={t('removeImage')}
+              className={`rounded-full p-1.5 ${c.ghostBtn} ${c.dangerText}`}
+            >
+              <IconTrash size={14} />
+            </button>
+          </div>
+        )}
+
         <div className="space-y-2.5">
           {q.options.map((o, i) => {
             const isCorrect = q.correct === o.key;
+            const optImg = q.optionImages?.[i];
             return (
               <div
                 key={o.key}
@@ -121,6 +177,24 @@ export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlight
                     <IconTrash size={15} />
                   </button>
                 </div>
+                {optImg && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <img
+                      src={optImg}
+                      alt={o.key}
+                      onClick={() => setZoomImg(optImg)}
+                      className={`max-h-20 cursor-zoom-in rounded-lg border object-contain ${c.border}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeOptionImage(i)}
+                      title={t('removeImage')}
+                      className={`rounded-full p-1 ${c.ghostBtn} ${c.dangerText}`}
+                    >
+                      <IconTrash size={13} />
+                    </button>
+                  </div>
+                )}
                 <input
                   value={o.explanation}
                   placeholder={t('optionExplanation')}
@@ -155,12 +229,21 @@ export function QuestionEditor({ q, index, onChange, onDelete, cardId, highlight
           </Field>
         </div>
       </div>
+
+      <ImageLightbox src={zoomImg} onClose={() => setZoomImg('')} />
     </div>
   );
 }
 
 /** List of editors + add question + AI enrich. Controlled: questions/setQuestions. */
-export function QuestionsEditor({ questions, setQuestions, visibleIndices = null, highlightedIdx = -1, extraActions = null }) {
+export function QuestionsEditor({
+  questions,
+  setQuestions,
+  onOpenPdfCrop = null,
+  visibleIndices = null,
+  highlightedIdx = -1,
+  extraActions = null,
+}) {
   const { c, t, aiEnabled, aiConfig, api, toast } = useApp();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -216,6 +299,7 @@ export function QuestionsEditor({ questions, setQuestions, visibleIndices = null
             highlighted={highlightedIdx === i}
             q={q}
             index={i}
+            onOpenPdfCrop={onOpenPdfCrop}
             onChange={(nq) => setQuestions(questions.map((x) => (x.id === q.id ? nq : x)))}
             onDelete={() => setQuestions(questions.filter((x) => x.id !== q.id))}
           />

@@ -272,3 +272,33 @@ QUESTIONS:
 
   return header + body;
 }
+
+/**
+ * Bidirectional Serializer:
+ * Serializes existing hints, general explanations, and per-option explanations into clean editable text
+ * so users can view, typo-fix, or replace existing hint blocks cleanly.
+ */
+export function serializeHintsToText(questions = [], lang = 'tr') {
+  const isTr = lang === 'tr';
+  const hintLbl = isTr ? 'İpucu' : 'Hint';
+  const explLbl = isTr ? 'Genel Açıklama' : 'General Explanation';
+  const optsLbl = isTr ? 'Şıkların Nedeni' : 'Option Explanations';
+
+  return (questions || [])
+    .map((q, idx) => {
+      const stemFirst = String(q.text || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 140);
+      const lines = [`${idx + 1}. ${stemFirst}`];
+      lines.push('');
+      lines.push(`${hintLbl}: ${String(q.hint || '').trim()}`);
+      lines.push(`${explLbl}: ${String(q.explanation || '').trim()}`);
+      lines.push(`${optsLbl}:`);
+      for (const o of q.options || []) {
+        lines.push(`${o.key}) ${String(o.explanation || '').trim()}`);
+      }
+      return lines.join('\n');
+    })
+    .join('\n\n');
+}

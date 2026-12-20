@@ -4,6 +4,7 @@ import { useImportQueue } from '../importQueue';
 import { Btn, TopControls } from '../components/ui';
 import { QuestionsEditor } from '../components/QuestionEditor';
 import { ManualTextImportModal } from '../components/ManualTextImportModal';
+import { PdfCropModal } from '../components/PdfCropModal';
 import { IconAlertCircle, IconArrowLeft, IconArrowRight, IconFileText, IconRefresh, IconSparkles, IconUpload } from '../components/Icons';
 import { cleanQuestion, getFolderAncestors, getQuestionIssues, isQuestionValid, LETTERS, uid } from '../utils';
 import { playClick } from '../sound';
@@ -20,8 +21,13 @@ function hydrateQuestions(list) {
     correct: q.correct || null,
     hint: q.hint || '',
     explanation: q.explanation || '',
+    isCancelled: !!q.isCancelled,
     hasImage: !!q.hasImage,
     possibleOcrError: !!q.possibleOcrError,
+    sourcePageIndex: Number.isInteger(q.sourcePageIndex) ? q.sourcePageIndex : null,
+    questionImage: q.questionImage || '',
+    optionImages: q.optionImages || {},
+    userNote: q.userNote || '',
   }));
 }
 
@@ -43,6 +49,7 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
   const [issueCursor, setIssueCursor] = useState(-1);
   const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const [textImportOpen, setTextImportOpen] = useState(false);
+  const [cropTarget, setCropTarget] = useState(null); // { questionId, index }
   const fileRef = useRef(null);
 
   // Hydrate preview directly from a completed background job (instant, non-blocking)
@@ -165,12 +172,21 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
   };
 
   const save = () => {
-    const cleaned = questions.map(cleanQuestion).filter((q) => q.text && q.options.length >= 2);
+    const cleaned = questions
+      .map(cleanQuestion)
+      .filter((q) => q.text && (q.isCancelled ? q.options.length >= 1 : q.options.length >= 2));
     if (!cleaned.some(isQuestionValid)) {
       toast(t('needAtLeast'));
       return;
     }
-    const id = actions.addTest({ name: name || 'Test', folderId: folderId || null, questions: cleaned });
+    const id = actions.addTest({
+      name: name || 'Test',
+      folderId: folderId || null,
+      questions: cleaned,
+      sourcePdfPath: reviewJob?.sourcePdfPath || '',
+      sourceBookletLabel: activeBooklet.label || '',
+      sourceBookletIndex: activeIdx,
+    });
     if (reviewJob?.id) removeJob(reviewJob.id);
     onDone(id, folderId || null);
   };
@@ -179,7 +195,9 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
     let lastId = null;
     for (let i = 0; i < booklets.length; i++) {
       const b = booklets[i];
-      const cleaned = b.questions.map(cleanQuestion).filter((q) => q.text && q.options.length >= 2);
+      const cleaned = b.questions
+        .map(cleanQuestion)
+        .filter((q) => q.text && (q.isCancelled ? q.options.length >= 1 : q.options.length >= 2));
       if (!cleaned.some(isQuestionValid)) continue;
       const testName =
         i === activeIdx && nameEdited && name.trim()
@@ -187,7 +205,14 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
           : b.label
             ? `${baseTitle || 'Test'} - ${b.label}`
             : `${baseTitle || 'Test'} (${i + 1})`;
-      lastId = actions.addTest({ name: testName, folderId: folderId || null, questions: cleaned });
+      lastId = actions.addTest({
+        name: testName,
+        folderId: folderId || null,
+        questions: cleaned,
+        sourcePdfPath: reviewJob?.sourcePdfPath || '',
+        sourceBookletLabel: b.label || '',
+        sourceBookletIndex: i,
+      });
     }
     if (!lastId) {
       toast(t('needAtLeast'));
@@ -402,6 +427,11 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
           <QuestionsEditor
             questions={questions}
             setQuestions={setQuestions}
+            onOpenPdfCrop={
+              reviewJob?.file || reviewJob?.sourcePdfPath
+                ? (q, idx) => setCropTarget({ questionId: q.id, index: idx })
+                : null
+            }
             visibleIndices={issuesOnly && issueIndices.length > 0 ? issueIndices : null}
             highlightedIdx={highlightedIdx}
             extraActions={
@@ -420,6 +450,39 @@ export function ImportView({ reviewJob, defaultFolderId, onDone, onCancel, onQue
           onApply={applyManualText}
         />
       )}
+      {cropTarget && (() => {
+        const targetQ = questions.find((x) => x.id === cropTarget.questionId);
+        if (!targetQ) return null;
+        return (
+          <PdfCropModal
+            filePath={reviewJob?.sourcePdfPath || ''}
+            pdfFile={reviewJob?.file || null}
+            initialPageIndex={targetQ.sourcePageIndex ?? 0}
+            question={targetQ}
+            onAttachImage={(tg, dataUrl) => {
+              setQuestions((prev) =>
+                prev.map((x) => {
+                  if (x.id !== targetQ.id) return x;
+                  if (tg === 'question') return { ...x, questionImage: dataUrl };
+                  return { ...x, optionImages: { ...(x.optionImages || {}), [tg]: dataUrl } };
+                })
+              );
+            }}
+            onRemoveImage={(tg) => {
+              setQuestions((prev) =>
+                prev.map((x) => {
+                  if (x.id !== targetQ.id) return x;
+                  if (tg === 'question') return { ...x, questionImage: '' };
+                  const nextOpts = { ...(x.optionImages || {}) };
+                  delete nextOpts[tg];
+                  return { ...x, optionImages: nextOpts };
+                })
+              );
+            }}
+            onClose={() => setCropTarget(null)}
+          />
+        );
+      })()}
       <div className={`flex flex-wrap justify-end gap-3 border-t px-8 py-4 ${c.border} ${c.bg}`}>
         <Btn
           kind="outline"

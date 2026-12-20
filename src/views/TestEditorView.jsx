@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, TopControls } from '../components/ui';
 import { QuestionsEditor } from '../components/QuestionEditor';
+import { PdfCropModal } from '../components/PdfCropModal';
 import { IconArrowLeft } from '../components/Icons';
 import { cleanQuestion, isQuestionValid } from '../utils';
 
@@ -9,17 +10,27 @@ export function TestEditorView({ test, onClose }) {
   const { c, t, actions, toast } = useApp();
   const [name, setName] = useState(test.name);
   const [questions, setQuestions] = useState(test.questions);
+  const [sourcePdfPath, setSourcePdfPath] = useState(test.sourcePdfPath || '');
+  const [cropTargetId, setCropTargetId] = useState(null);
 
   const save = () => {
-    const cleaned = questions.map(cleanQuestion).filter((q) => q.text && q.options.length >= 2);
+    const cleaned = questions
+      .map(cleanQuestion)
+      .filter((q) => q.text && (q.isCancelled ? q.options.length >= 1 : q.options.length >= 2));
     if (!cleaned.some(isQuestionValid)) {
       toast(t('needAtLeast'));
       return;
     }
-    actions.updateTest(test.id, { name: name.trim() || test.name, questions: cleaned });
+    actions.updateTest(test.id, {
+      name: name.trim() || test.name,
+      questions: cleaned,
+      sourcePdfPath,
+    });
     toast(t('saved'));
     onClose();
   };
+
+  const cropQ = cropTargetId ? questions.find((x) => x.id === cropTargetId) : null;
 
   return (
     <div className="flex h-full flex-col">
@@ -42,7 +53,11 @@ export function TestEditorView({ test, onClose }) {
               className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none ${c.input}`}
             />
           </div>
-          <QuestionsEditor questions={questions} setQuestions={setQuestions} />
+          <QuestionsEditor
+            questions={questions}
+            setQuestions={setQuestions}
+            onOpenPdfCrop={(q) => setCropTargetId(q.id)}
+          />
         </div>
       </div>
       <div className={`flex justify-end gap-3 border-t px-8 py-4 ${c.border} ${c.bg}`}>
@@ -51,6 +66,39 @@ export function TestEditorView({ test, onClose }) {
         </Btn>
         <Btn onClick={save}>{t('saveChanges')}</Btn>
       </div>
+
+      {cropQ && (
+        <PdfCropModal
+          filePath={sourcePdfPath}
+          initialPageIndex={cropQ.sourcePageIndex ?? 0}
+          question={cropQ}
+          onRelinkPdf={(newPath) => {
+            setSourcePdfPath(newPath);
+            actions.updateTest(test.id, { sourcePdfPath: newPath });
+          }}
+          onAttachImage={(tg, dataUrl) => {
+            setQuestions((prev) =>
+              prev.map((x) => {
+                if (x.id !== cropQ.id) return x;
+                if (tg === 'question') return { ...x, questionImage: dataUrl };
+                return { ...x, optionImages: { ...(x.optionImages || {}), [tg]: dataUrl } };
+              })
+            );
+          }}
+          onRemoveImage={(tg) => {
+            setQuestions((prev) =>
+              prev.map((x) => {
+                if (x.id !== cropQ.id) return x;
+                if (tg === 'question') return { ...x, questionImage: '' };
+                const nextOpts = { ...(x.optionImages || {}) };
+                delete nextOpts[tg];
+                return { ...x, optionImages: nextOpts };
+              })
+            );
+          }}
+          onClose={() => setCropTargetId(null)}
+        />
+      )}
     </div>
   );
 }

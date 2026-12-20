@@ -53,6 +53,9 @@ const BOOKLET_HINT_RE =
 const IMAGE_CUE_RE =
   /(?:yukar[ıi]daki|a[şs]a[ğg][ıi]daki|yandaki|[şs]ekildeki|verilen)\s+(?:ikon|g[öo]rsel|[şs]ekil|resim|grafik|diyagram|foto[ğg]raf)|(?:above|below|following)\s+(?:icon|image|figure|diagram|picture|chart)/i;
 
+const CANCELLED_Q_RE =
+  /(?:bu\s+soru\s+iptal\s+edilmi[şs]tir|soru\s+iptal\s+edilmi[şs]tir|iptal\s+edilen\s+soru|this\s+question\s+(?:has\s+been\s+|was\s+)?cancell?ed)/i;
+
 const ITEM_START_RE = /^(?:(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-]\s+|\d{1,2}\s*[.)-]\s+|[•●▪▸\-–—]\s+)/;
 
 // Strictly CASE-SENSITIVE Turkish capitalized prompt transitions (NEVER lowercase "aşağıdakilerden")
@@ -1105,6 +1108,30 @@ function cleanStemPreservingStructure(rawStem) {
 function parseBlock(raw, hasPageImages = false, opts = {}) {
   let text = String(raw || '').replace(/[ \t]+/g, ' ');
   let correct = null;
+
+  // Automatic handling of cancelled exam questions ("Bu soru iptal edilmiştir" / "This question was cancelled")
+  if (CANCELLED_Q_RE.test(text)) {
+    const isTr = looksTurkish(text) || /iptal/i.test(text);
+    const stem = cleanStemPreservingStructure(text) || (isTr ? 'Bu soru iptal edilmiştir.' : 'This question was cancelled.');
+    return {
+      text: stem,
+      options: [
+        {
+          key: 'A',
+          text: isTr
+            ? 'Bu soru iptal edilmiştir (Doğru kabul edilir)'
+            : 'This question was cancelled (Counted as correct)',
+          explanation: '',
+        },
+      ],
+      correct: 'A',
+      isCancelled: true,
+      hasImage: false,
+      possibleOcrError: false,
+      missingOptionSlot: false,
+    };
+  }
+
   text = text.replace(
     /^\s*(?:answer|ans|correct\s*answer|cevap|do[ğg]ru\s*cevap|do[ğg]ru\s*yan[ıi]t|yan[ıi]t)\s*[:\-]\s*\(?([A-Ea-e])\)?\s*\.?\s*$/gim,
     (_m, l) => {
@@ -1255,7 +1282,7 @@ function parsePlainHorizontalKey(lines) {
 
 function computeBookletWarnings(questions, hasKeyFlag) {
   const warnings = [];
-  const noOpts = questions.filter((q) => q.options.length < 2).length;
+  const noOpts = questions.filter((q) => !q.isCancelled && q.options.length < 2).length;
   const noKey = questions.filter((q) => !q.correct).length;
   const imgCount = questions.filter((q) => q.hasImage).length;
   const ocrCount = questions.filter((q) => q.possibleOcrError).length;
@@ -1272,7 +1299,7 @@ function buildQuestionsFromTaggedLines(taggedLines, keyMap, hasKeyFlag) {
   const blocks = splitQuestionsFromLines(taggedLines);
   const questions = blocks.map((b) => {
     const p = parseBlock(b.block, b.hasPageImages);
-    let correct = keyMap[b.number] || p.correct || null;
+    let correct = p.isCancelled ? 'A' : keyMap[b.number] || p.correct || null;
     if (correct && !p.options.some((o) => o.key === correct)) correct = null;
     return {
       number: b.number,
@@ -1281,8 +1308,10 @@ function buildQuestionsFromTaggedLines(taggedLines, keyMap, hasKeyFlag) {
       correct,
       hint: '',
       explanation: '',
+      isCancelled: !!p.isCancelled,
       hasImage: !!p.hasImage,
       possibleOcrError: !!p.possibleOcrError,
+      sourcePageIndex: b.pageNums?.length ? Math.max(0, b.pageNums[0] - 1) : null,
       _sourcePages: b.pageNums || [],
       _rawBlock: b.block,
     };
@@ -1316,6 +1345,11 @@ function inspectQuestionIssues(q, { hasKey = false, expectedMinOptions = 4 } = {
   const stem = String(q.text || '').trim();
   if (!stem || stem.length < 3) issues.push('empty_stem');
   const opts = Array.isArray(q.options) ? q.options : [];
+  if (q.isCancelled) {
+    if (opts.length < 1) issues.push('few_options');
+    if (!q.correct || !opts.some((o) => o.key === q.correct)) issues.push('missing_correct');
+    return issues;
+  }
   if (opts.length < expectedMinOptions) issues.push('few_options');
   if (!q.hasImage && opts.some((o) => !String(o.text || '').trim())) issues.push('missing_option_slot');
   if (/(?:^|\s)[B-E]\)\s+\S/.test(stem) && /(?:^|\s)[C-E]\)\s+\S/.test(stem)) {
@@ -1718,6 +1752,141 @@ async function parsePdfBuffer(buffer, opts = {}) {
     .join('\n');
 }
 
+/**
+ * Renders a single PDF page to a crisp PNG data URL using MuPDF (offline, fast).
+ * Used for Source PDF Page Preview & Interactive Region Crop.
+ */
+async function renderPdfPagePng(buffer, pageIndex = 0, { scale = 2.0 } = {}) {
+  const mupdf = await loadMupdf();
+  const doc = mupdf.Document.openDocument(buffer, 'application/pdf');
+  try {
+    const pageCount = doc.countPages();
+    if (pageCount <= 0) throw new Error('PDF has 0 pages');
+    const safeIdx = Math.max(0, Math.min(pageCount - 1, Number(pageIndex) || 0));
+    const page = doc.loadPage(safeIdx);
+    let pixmap = null;
+    try {
+      const clampedScale = Math.max(0.75, Math.min(3.5, Number(scale) || 2.0));
+      pixmap = page.toPixmap(mupdf.Matrix.scale(clampedScale, clampedScale), mupdf.ColorSpace.DeviceRGB, false, true);
+      const pngBytes = pixmap.asPNG();
+      return {
+        ok: true,
+        pageIndex: safeIdx,
+        pageCount,
+        width: pixmap.getWidth(),
+        height: pixmap.getHeight(),
+        dataUrl: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
+      };
+    } finally {
+      if (pixmap && typeof pixmap.destroy === 'function') pixmap.destroy();
+      if (page && typeof page.destroy === 'function') page.destroy();
+    }
+  } finally {
+    if (doc && typeof doc.destroy === 'function') doc.destroy();
+  }
+}
+
+/**
+ * Targeted Re-Scan & Repair:
+ * Re-parses ONLY the requested question numbers from a source PDF (with Pass 1 local relaxed
+ * re-extraction + optional Pass 2 targeted Smart AI page-crop repair), returning clean before/after candidates.
+ */
+async function rescanSpecificQuestions(
+  buffer,
+  { questionNumbers = [], bookletIndex = 0, bookletLabel = '', aiRepairFn = null, signal, onProgress } = {}
+) {
+  const wantedSet = new Set((questionNumbers || []).map((n) => Number(n)).filter((n) => n >= 1));
+  if (!wantedSet.size) return { ok: true, repaired: {}, bookletIndex, bookletLabel };
+
+  const rawPages = await extractPdfPages(buffer, { signal, onProgress });
+  const parsed = parseStructuredPages(rawPages, 'Rescan', { keepMeta: true });
+  const repeatingHeaders = parsed._repeatingHeaders || new Set();
+  const bodyFontSize = parsed._bodyFontSize || 10;
+  delete parsed._repeatingHeaders;
+  delete parsed._bodyFontSize;
+
+  const booklets = parsed.booklets || [];
+  let bkIdx = Math.max(0, Math.min(booklets.length - 1, Number(bookletIndex) || 0));
+  if (bookletLabel) {
+    const byLbl = booklets.findIndex((b) => String(b.label || '').toLowerCase() === String(bookletLabel).toLowerCase());
+    if (byLbl >= 0) bkIdx = byLbl;
+  }
+  const bk = booklets[bkIdx] || booklets[0];
+  if (!bk) return { ok: true, repaired: {}, bookletIndex: 0, bookletLabel: '' };
+
+  const count4Plus = bk.questions.filter((q) => (q.options?.length || 0) >= 4).length;
+  const expectedMinOptions = count4Plus >= Math.ceil(bk.questions.length * 0.5) ? 4 : 2;
+  const bookletOpts = { hasKey: !!bk.hasKey, expectedMinOptions };
+
+  const repaired = {};
+  const stillBroken = [];
+  const totalWanted = wantedSet.size;
+  let checked = 0;
+
+  for (const origQ of bk.questions) {
+    if (!wantedSet.has(origQ.number)) continue;
+    if (signal?.aborted) throw new Error('Cancelled');
+    checked++;
+    onProgress?.({ stage: 'verifying', current: checked, total: totalWanted });
+
+    // Run aggressive Pass 1 local repair on every requested question
+    let best = repairQuestionLocally(origQ, rawPages, repeatingHeaders, bodyFontSize, bookletOpts);
+    const issues = inspectQuestionIssues(best, bookletOpts);
+    repaired[origQ.number] = best;
+
+    if (issues.filter((c) => c !== 'missing_correct').length > 0) {
+      stillBroken.push({ index: origQ.number, question: best, issues });
+    }
+  }
+
+  // Pass 2: Targeted Smart AI repair ONLY on selected questions that still fail validation (if AI enabled)
+  if (stillBroken.length > 0 && typeof aiRepairFn === 'function' && !signal?.aborted) {
+    try {
+      const aiMap = await aiRepairFn({ booklet: bk, broken: stillBroken, rawPages, signal });
+      if (aiMap && typeof aiMap === 'object') {
+        for (const entry of stillBroken) {
+          const fixed = aiMap[entry.question.number];
+          if (!fixed || !fixed.text || !Array.isArray(fixed.options) || (!fixed.isCancelled && fixed.options.length < 2)) {
+            continue;
+          }
+          const base = repaired[entry.question.number] || entry.question;
+          repaired[entry.question.number] = {
+            ...base,
+            text: formatQuestionStem(fixed.text),
+            options: fixed.options.map((o, i) => ({
+              key: LETTERS[i] || o.key,
+              text: String(o.text || '').trim(),
+              explanation: '',
+            })),
+            correct: base.correct || fixed.correct || null,
+            isCancelled: !!fixed.isCancelled,
+            hasImage: !!fixed.hasImage || base.hasImage,
+            possibleOcrError: false,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[rescan] Pass 2 targeted AI repair skipped:', err.message || err);
+    }
+  }
+
+  // Clean internal metadata before returning
+  for (const num of Object.keys(repaired)) {
+    const q = repaired[num];
+    q.text = formatQuestionStem(q.text);
+    q.possibleOcrError = inspectQuestionIssues(q, bookletOpts).includes('garbled_text');
+    delete q._sourcePages;
+    delete q._rawBlock;
+  }
+
+  return {
+    ok: true,
+    repaired,
+    bookletIndex: bkIdx,
+    bookletLabel: bk.label || '',
+  };
+}
+
 module.exports = {
   parsePdfDocument,
   parseStructuredPages,
@@ -1734,5 +1903,8 @@ module.exports = {
   detectPageFooterTopY,
   inspectQuestionIssues,
   verifyAndRepairQuestions,
+  renderPdfPagePng,
+  rescanSpecificQuestions,
+  CANCELLED_Q_RE,
   loadMupdf,
 };

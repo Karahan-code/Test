@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '../i18n';
-import { Btn, Modal, TopControls } from '../components/ui';
+import { Btn, ConfirmModal, Modal, TopControls } from '../components/ui';
 import {
   IconAlertCircle,
   IconBulb,
+  IconCards,
   IconCheck,
   IconChevron,
   IconClock,
   IconFolder,
+  IconNote,
   IconPlay,
   IconStar,
   IconStarFilled,
 } from '../components/Icons';
-import { playClick, playStep } from '../sound';
+import { playClick, playComplete, playStep } from '../sound';
 import {
   DEFAULT_FOLDER_COLOR,
   formatStemForDisplay,
@@ -26,7 +28,7 @@ import {
  *  - kind === 'starred'  ("Favori Sorular" / "Starred")
  *  - kind === 'mistakes' ("Hata Defteri" / "Mistake Bank")
  */
-export function QuestionBankView({ kind, onStartPractice }) {
+export function QuestionBankView({ kind, onStartPractice, onStartFlashcards }) {
   const { db, c, t, themeName, actions, toast } = useApp();
   const isStarredView = kind === 'starred';
   const isDark = themeName === 'dark';
@@ -36,6 +38,7 @@ export function QuestionBankView({ kind, onStartPractice }) {
   const [practiceModal, setPracticeModal] = useState(false);
   const [practiceMode, setPracticeMode] = useState('study');
   const [practiceMinutes, setPracticeMinutes] = useState(20);
+  const [confirmBulkMaster, setConfirmBulkMaster] = useState(false);
 
   const folderOptions = useMemo(() => {
     return db.folders
@@ -112,6 +115,42 @@ export function QuestionBankView({ kind, onStartPractice }) {
     setPracticeModal(true);
   };
 
+  const launchFlashcards = () => {
+    if (!validForPractice.length) {
+      toast(t('needAtLeast'));
+      return;
+    }
+    onStartFlashcards?.({
+      testId: null,
+      testName: isStarredView ? t('starred') : t('mistakeBank'),
+      questions: validForPractice,
+      kind,
+    });
+  };
+
+  const handleBulkMaster = () => {
+    const qIds = filtered.map((e) => e.question.id);
+    if (!qIds.length) return;
+    const stats = db.questionStats || {};
+    const snapshot = {};
+    for (const id of qIds) {
+      if (stats[id]) snapshot[id] = { ...stats[id] };
+    }
+    actions.markQuestionsMastered(qIds);
+    playComplete();
+    toast(t('markedAllMasteredToast', { n: qIds.length }), {
+      duration: 6000,
+      actionLabel: t('undo'),
+      onAction: () => {
+        actions.restoreQuestionStats(snapshot);
+        playStep();
+        toast(t('undoneToast'));
+      },
+    });
+  };
+
+  const isFiltered = folderFilter !== 'all';
+
   return (
     <div className="flex h-full flex-col">
       <header className="space-y-3 px-8 pb-4 pt-5">
@@ -135,7 +174,7 @@ export function QuestionBankView({ kind, onStartPractice }) {
           <TopControls />
         </div>
 
-        {/* Filter by Folder + Practice CTA */}
+        {/* Filter by Folder + Bulk Master + Flashcards + Practice CTA */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <label className={`text-xs font-medium ${c.sub}`}>{t('filterByFolder')}:</label>
@@ -157,9 +196,31 @@ export function QuestionBankView({ kind, onStartPractice }) {
             </select>
           </div>
 
-          <Btn onClick={openPracticeModal} disabled={validForPractice.length === 0}>
-            <IconPlay size={13} /> {t('practiceTheseQuestions')} ({validForPractice.length})
-          </Btn>
+          <div className="flex flex-wrap items-center gap-2">
+            {!isStarredView && filtered.length > 0 && (
+              <Btn
+                kind="outline"
+                className="!px-3.5 !py-1.5 text-xs"
+                onClick={() => setConfirmBulkMaster(true)}
+              >
+                <IconCheck size={14} className={c.correctText} />
+                {isFiltered
+                  ? t('markFilteredMastered', { n: filtered.length })
+                  : t('markAllMastered')}
+              </Btn>
+            )}
+            <Btn
+              kind="outline"
+              className="!px-3.5 !py-1.5 text-xs"
+              disabled={validForPractice.length === 0}
+              onClick={launchFlashcards}
+            >
+              <IconCards size={14} /> {t('reviewAsFlashcards')}
+            </Btn>
+            <Btn onClick={openPracticeModal} disabled={validForPractice.length === 0}>
+              <IconPlay size={13} /> {t('practiceTheseQuestions')} ({validForPractice.length})
+            </Btn>
+          </div>
         </div>
       </header>
 
@@ -213,6 +274,12 @@ export function QuestionBankView({ kind, onStartPractice }) {
                       <p className={`whitespace-pre-line text-sm font-semibold leading-relaxed ${c.text}`}>
                         {formatStemForDisplay(q.text)}
                       </p>
+                      {q.userNote && (
+                        <div className={`mt-2 inline-flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${c.warnBox}`}>
+                          <IconNote size={13} className="mt-0.5 flex-none" />
+                          <span className="whitespace-pre-line">{q.userNote}</span>
+                        </div>
+                      )}
                     </button>
 
                     <div className="flex flex-none items-center gap-1.5">
@@ -264,7 +331,14 @@ export function QuestionBankView({ kind, onStartPractice }) {
 
                   {isOpen && (
                     <div className={`space-y-2 border-t px-4 py-3.5 ${c.border}`}>
-                      {q.options.map((o) => {
+                      {q.questionImage && (
+                        <img
+                          src={q.questionImage}
+                          alt=""
+                          className={`mb-2 max-h-44 rounded-xl border object-contain ${c.border}`}
+                        />
+                      )}
+                      {q.options.map((o, oi) => {
                         const isRight = o.key === q.correct;
                         return (
                           <div
@@ -278,6 +352,9 @@ export function QuestionBankView({ kind, onStartPractice }) {
                               {o.text}
                               {isRight && <span className={`ml-2 text-xs font-bold ${c.correctText}`}>✓ {t('correctAnswer')}</span>}
                             </div>
+                            {q.optionImages?.[oi] && (
+                              <img src={q.optionImages[oi]} alt={o.key} className="mt-1.5 max-h-20 rounded-lg object-contain" />
+                            )}
                             {o.explanation && <p className={`mt-1 text-xs leading-relaxed ${c.sub}`}>{o.explanation}</p>}
                           </div>
                         );
@@ -296,6 +373,18 @@ export function QuestionBankView({ kind, onStartPractice }) {
           </div>
         )}
       </div>
+
+      {/* Confirmation Modal for Mark All / Mark Filtered as Mastered */}
+      {confirmBulkMaster && (
+        <ConfirmModal
+          title={isFiltered ? t('markFilteredMastered', { n: filtered.length }) : t('markAllMastered')}
+          message={t('markAllMasteredConfirm', { n: filtered.length })}
+          confirmLabel={t('markMastered')}
+          danger={false}
+          onClose={() => setConfirmBulkMaster(false)}
+          onConfirm={handleBulkMaster}
+        />
+      )}
 
       {/* Practice Mode Selector Modal */}
       {practiceModal && (

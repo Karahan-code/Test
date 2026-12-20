@@ -1,18 +1,50 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, Modal } from './ui';
-import { IconCheck, IconChevron, IconCopy, IconFileText } from './Icons';
-import { buildManualPromptTemplate, parseManualHintText } from '../textHintParser';
+import { IconCheck, IconChevron, IconCopy, IconFileText, IconSearch } from './Icons';
+import { buildManualPromptTemplate, parseManualHintText, serializeHintsToText } from '../textHintParser';
+import { getTestHintCoverage } from '../utils';
 import { playClick, playComplete } from '../sound';
 
-export function ManualTextImportModal({ title, questions, onApply, onClose }) {
+export function ManualTextImportModal({ title, questions, editMode: forcedEditMode, onApply, onClose }) {
   const { c, t, lang, toast } = useApp();
-  const [raw, setRaw] = useState('');
-  const [overwrite, setOverwrite] = useState(false);
+  const hasExisting = useMemo(() => getTestHintCoverage({ questions }).hasAny, [questions]);
+  const isEditMode = forcedEditMode !== undefined ? forcedEditMode : hasExisting;
+
+  const [raw, setRaw] = useState(() => (isEditMode ? serializeHintsToText(questions || [], lang) : ''));
+  const [overwrite, setOverwrite] = useState(() => isEditMode);
   const [showMismatches, setShowMismatches] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [findText, setFindText] = useState('');
+  const textareaRef = useRef(null);
 
   const parsed = useMemo(() => parseManualHintText(raw, questions || []), [raw, questions]);
+
+  const jumpToQuestion = (qNum) => {
+    const el = textareaRef.current;
+    if (!el || !qNum) return;
+    playClick();
+    const re = new RegExp(`(?:^|\\n)\\s*(?:[#>*_\\s]*)(?:(?:soru|question|q)\\s*)?${qNum}\\s*[.):\\-]`, 'i');
+    const m = re.exec(raw);
+    if (!m) return;
+    const pos = m.index === 0 ? 0 : m.index + 1;
+    el.focus();
+    el.setSelectionRange(pos, Math.min(raw.length, pos + 40));
+    const linesBefore = raw.slice(0, pos).split('\n').length;
+    el.scrollTop = Math.max(0, (linesBefore - 2) * 19);
+  };
+
+  const jumpToSearch = (term) => {
+    const el = textareaRef.current;
+    const q = String(term || '').trim().toLowerCase();
+    if (!el || !q) return;
+    const idx = raw.toLowerCase().indexOf(q);
+    if (idx < 0) return;
+    el.focus();
+    el.setSelectionRange(idx, idx + q.length);
+    const linesBefore = raw.slice(0, idx).split('\n').length;
+    el.scrollTop = Math.max(0, (linesBefore - 3) * 19);
+  };
 
   const copyPrompt = async () => {
     playClick();
@@ -29,7 +61,7 @@ export function ManualTextImportModal({ title, questions, onApply, onClose }) {
 
   const apply = () => {
     if (!parsed.matchedCount) return;
-    onApply(parsed.matched, { overwrite });
+    onApply(parsed.matched, { overwrite, allowClear: isEditMode && overwrite });
     playComplete();
     toast(t('textImportApplied', { n: parsed.matchedCount }));
     onClose();
@@ -42,7 +74,7 @@ export function ManualTextImportModal({ title, questions, onApply, onClose }) {
 
   return (
     <Modal
-      title={`${t('manualTextImportTitle')}${title ? ` · ${title}` : ''}`}
+      title={`${isEditMode ? t('editHintsTextTitle') : t('manualTextImportTitle')}${title ? ` · ${title}` : ''}`}
       width="max-w-3xl"
       onClose={onClose}
       footer={
@@ -58,15 +90,48 @@ export function ManualTextImportModal({ title, questions, onApply, onClose }) {
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className={`text-sm ${c.sub}`}>{t('manualTextImportDesc')}</p>
+          <p className={`text-sm ${c.sub}`}>
+            {isEditMode ? t('editHintsTextDesc') : t('manualTextImportDesc')}
+          </p>
           <Btn kind="outline" className="!px-3.5 !py-1.5 text-xs" onClick={copyPrompt}>
             {copied ? <IconCheck size={14} className={c.correctText} /> : <IconCopy size={14} />}
             {copied ? t('copied') : t('copyPromptTemplate')}
           </Btn>
         </div>
 
+        {/* Question Jump & Text Search Bar (great for 60+ question tests) */}
+        {(questions?.length || 0) > 1 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) jumpToQuestion(Number(e.target.value));
+              }}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-medium outline-none ${c.input}`}
+            >
+              <option value="">{t('jumpToQuestion')}</option>
+              {(questions || []).map((qq, idx) => (
+                <option key={qq.id || idx} value={idx + 1}>
+                  {t('questionN', { n: idx + 1 })} — {String(qq.text || '').replace(/\s+/g, ' ').slice(0, 42)}
+                </option>
+              ))}
+            </select>
+            <div className="relative min-w-[180px] flex-1">
+              <IconSearch size={13} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${c.sub}`} />
+              <input
+                value={findText}
+                onChange={(e) => setFindText(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && jumpToSearch(findText)}
+                placeholder={t('findInHintsPlaceholder')}
+                className={`w-full rounded-xl border py-1.5 pl-8 pr-3 text-xs outline-none ${c.input}`}
+              />
+            </div>
+          </div>
+        )}
+
         <textarea
-          rows={11}
+          ref={textareaRef}
+          rows={12}
           value={raw}
           onChange={(e) => setRaw(e.target.value)}
           placeholder={placeholder}

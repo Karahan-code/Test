@@ -19,7 +19,7 @@ const DEFAULT_AI_MODELS = () => ({
 });
 
 const DEFAULT_DB = () => ({
-  version: 4,
+  version: 5,
   folders: [],
   tests: [],
   questionStats: {},
@@ -29,6 +29,13 @@ const DEFAULT_DB = () => ({
     lang: null,
     soundEnabled: true,
     soundVolume: 40,
+    autoCheckUpdates: true,
+    lastUpdateCheck: null,
+    examPreset: 'custom',
+    ttsVoice: '',
+    ttsRate: 1.0,
+    ttsReadOptions: true,
+    ttsAutoReadNext: false,
     aiProvider: 'gemini',
     apiKeys: DEFAULT_API_KEYS(),
     aiModels: DEFAULT_AI_MODELS(),
@@ -56,10 +63,11 @@ function readInitialPrefsSync() {
       : (app.getLocale?.() || 'en').toLowerCase().startsWith('tr')
         ? 'tr'
         : 'en';
-    return { theme, lang };
+    const autoCheckUpdates = raw?.settings?.autoCheckUpdates !== false;
+    return { theme, lang, autoCheckUpdates };
   } catch {
     const lang = (app.getLocale?.() || 'en').toLowerCase().startsWith('tr') ? 'tr' : 'en';
-    return { theme: 'dark', lang };
+    return { theme: 'dark', lang, autoCheckUpdates: true };
   }
 }
 
@@ -85,6 +93,16 @@ async function load() {
         typeof rawSettings.soundVolume === 'number' && Number.isFinite(rawSettings.soundVolume)
           ? Math.max(0, Math.min(100, rawSettings.soundVolume))
           : 40,
+      autoCheckUpdates: rawSettings.autoCheckUpdates !== false,
+      lastUpdateCheck: rawSettings.lastUpdateCheck || null,
+      examPreset: ['aof', 'kpss', 'yks', 'custom'].includes(rawSettings.examPreset) ? rawSettings.examPreset : 'custom',
+      ttsVoice: typeof rawSettings.ttsVoice === 'string' ? rawSettings.ttsVoice : '',
+      ttsRate:
+        typeof rawSettings.ttsRate === 'number' && Number.isFinite(rawSettings.ttsRate)
+          ? Math.max(0.5, Math.min(2, rawSettings.ttsRate))
+          : 1.0,
+      ttsReadOptions: rawSettings.ttsReadOptions !== false,
+      ttsAutoReadNext: !!rawSettings.ttsAutoReadNext,
       apiKeys: { ...DEFAULT_API_KEYS(), ...(rawSettings.apiKeys || {}) },
       aiModels: { ...DEFAULT_AI_MODELS(), ...(rawSettings.aiModels || {}) },
       ollamaBaseUrl: rawSettings.ollamaBaseUrl || 'http://localhost:11434',
@@ -115,7 +133,7 @@ async function load() {
     delete settings.apiKeysEnc;
     delete settings.aiModel;
 
-    // Seamless v3/v4 migration: normalize nested folder fields (parentId, color, createdAt)
+    // Seamless v3-v5 migration: normalize nested folder fields (parentId, color, createdAt)
     const rawFolders = Array.isArray(raw.folders) ? raw.folders : [];
     const folderIds = new Set(rawFolders.map((f) => f.id));
     const folders = rawFolders.map((f) => ({
@@ -125,13 +143,24 @@ async function load() {
       createdAt: f.createdAt || new Date().toISOString(),
     }));
 
-    // Seamless v4 migration: questionStats & mixAttempts + starred flag normalization
+    // Seamless v4/v5 migration: tests & question metadata (isCancelled, sourcePageIndex, images, userNote)
     const rawTests = Array.isArray(raw.tests) ? raw.tests : [];
     const tests = rawTests.map((tst) => ({
       ...tst,
+      sourcePdfPath: typeof tst.sourcePdfPath === 'string' ? tst.sourcePdfPath : '',
+      sourceBookletLabel: typeof tst.sourceBookletLabel === 'string' ? tst.sourceBookletLabel : '',
+      sourceBookletIndex: Number.isInteger(tst.sourceBookletIndex) ? tst.sourceBookletIndex : 0,
       attempts: Array.isArray(tst.attempts) ? tst.attempts : [],
       questions: Array.isArray(tst.questions)
-        ? tst.questions.map((q) => ({ ...q, starred: !!q.starred }))
+        ? tst.questions.map((q) => ({
+            ...q,
+            starred: !!q.starred,
+            isCancelled: !!q.isCancelled,
+            sourcePageIndex: Number.isInteger(q.sourcePageIndex) ? q.sourcePageIndex : null,
+            questionImage: typeof q.questionImage === 'string' ? q.questionImage : '',
+            optionImages: q.optionImages && typeof q.optionImages === 'object' && !Array.isArray(q.optionImages) ? q.optionImages : {},
+            userNote: typeof q.userNote === 'string' ? q.userNote : '',
+          }))
         : [],
     }));
 
@@ -141,7 +170,7 @@ async function load() {
         : {};
     const mixAttempts = Array.isArray(raw.mixAttempts) ? raw.mixAttempts : [];
 
-    return { ...base, ...raw, version: 4, folders, tests, questionStats, mixAttempts, settings };
+    return { ...base, ...raw, version: 5, folders, tests, questionStats, mixAttempts, settings };
   } catch {
     return DEFAULT_DB();
   }

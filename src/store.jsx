@@ -8,7 +8,7 @@ import { canMoveFolder, DEFAULT_FOLDER_COLOR, getDescendantFolderIds, LETTERS, u
 const api = typeof window !== 'undefined' ? window.api : undefined;
 
 const fallbackDb = () => ({
-  version: 4,
+  version: 5,
   folders: [],
   tests: [],
   questionStats: {},
@@ -18,6 +18,13 @@ const fallbackDb = () => ({
     lang: null,
     soundEnabled: true,
     soundVolume: 40,
+    autoCheckUpdates: true,
+    lastUpdateCheck: null,
+    examPreset: 'custom',
+    ttsVoice: '',
+    ttsRate: 1.0,
+    ttsReadOptions: true,
+    ttsAutoReadNext: false,
     aiProvider: 'gemini',
     apiKeys: { gemini: '', openrouter: '', groq: '', openai: '' },
     aiModels: {
@@ -63,11 +70,22 @@ const bridge = api || {
   },
   saveDb: async (db) => localStorage.setItem('test-db', JSON.stringify(db)),
   getDataPath: async () => 'localStorage (browser preview)',
-  getAppVersion: async () => '1.5.0',
+  getAppVersion: async () => '1.6.0',
   openDataFolder: async () => {},
   openExternal: async (url) => window.open(url, '_blank', 'noopener'),
   setWindowTheme: async () => {},
+  setWindowFullScreen: async () => ({ ok: false }),
   signalAppReady: async () => {},
+  getFilePath: () => '',
+  pickPdfFile: async () => ({ ok: false, cancelled: true }),
+  checkFileExists: async () => false,
+  renderPdfPage: async () => ({ ok: false, error: 'Electron required' }),
+  rescanPdfQuestions: async () => ({ ok: false, error: 'Electron required' }),
+  checkForUpdates: async () => ({ ok: false, error: 'Electron required' }),
+  downloadUpdate: async () => ({ ok: false, error: 'Electron required' }),
+  installUpdate: async () => ({ ok: false }),
+  getUpdateInfo: async () => ({ isPortable: false, isPackaged: false, version: '1.6.0' }),
+  onUpdateStatus: () => () => {},
   saveTestPackFile: async ({ defaultName, content }) => {
     try {
       const blob = new Blob([content], { type: 'application/json' });
@@ -144,7 +162,8 @@ export function AppProvider({ children }) {
   const toast = useCallback((msg, opts = null) => {
     setToastMsg(opts ? { msg, ...opts } : { msg });
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToastMsg(null), opts?.actionLabel ? 5500 : 3200);
+    const ms = typeof opts?.duration === 'number' ? opts.duration : opts?.actionLabel ? 5500 : 3200;
+    toastTimer.current = setTimeout(() => setToastMsg(null), ms);
   }, []);
 
   const mutate = useCallback((fn) => setDb((prev) => fn(structuredClone(prev))), []);
@@ -230,13 +249,16 @@ export function AppProvider({ children }) {
           }
           return d;
         }),
-      addTest: ({ name, folderId, questions }) => {
+      addTest: ({ name, folderId, questions, sourcePdfPath = '', sourceBookletLabel = '', sourceBookletIndex = 0 }) => {
         const id = uid();
         mutate((d) => {
           d.tests.push({
             id,
             name: name.trim() || 'Test',
             folderId: folderId || null,
+            sourcePdfPath: sourcePdfPath || '',
+            sourceBookletLabel: sourceBookletLabel || '',
+            sourceBookletIndex: Number.isInteger(sourceBookletIndex) ? sourceBookletIndex : 0,
             createdAt: new Date().toISOString(),
             questions,
             attempts: [],
@@ -270,6 +292,55 @@ export function AppProvider({ children }) {
         mutate((d) => {
           const x = d.tests.find((tt) => tt.id === testId);
           if (x) x.questions = x.questions.map((old) => (old.id === q.id ? q : old));
+          return d;
+        }),
+      updateQuestionNote: (testId, questionId, userNote) =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x) return d;
+          const q = x.questions.find((qq) => qq.id === questionId);
+          if (q) q.userNote = String(userNote || '');
+          return d;
+        }),
+      updateQuestionMedia: (testId, questionId, patch) =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x) return d;
+          const q = x.questions.find((qq) => qq.id === questionId);
+          if (!q) return d;
+          if ('questionImage' in patch) q.questionImage = patch.questionImage || '';
+          if ('optionImages' in patch) q.optionImages = { ...(patch.optionImages || {}) };
+          return d;
+        }),
+      /**
+       * Applies targeted re-scan repairs ONLY to the specified questions while preserving
+       * 100% of untouched questions, hints, explanations, notes, images, bookmarks, stats & history.
+       */
+      applyRescanRepairs: (testId, repairedList, { sourcePdfPath } = {}) =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x) return d;
+          if (sourcePdfPath) x.sourcePdfPath = sourcePdfPath;
+          const byId = new Map((repairedList || []).map((r) => [r.id, r]));
+          x.questions = x.questions.map((old) => {
+            const rep = byId.get(old.id);
+            if (!rep) return old;
+            const nextOpts = (rep.options || []).map((o, idx) => ({
+              key: LETTERS[idx] || o.key,
+              text: String(o.text || '').trim(),
+              explanation: old.options[idx]?.explanation || '',
+            }));
+            return {
+              ...old,
+              text: String(rep.text || old.text).trim(),
+              options: nextOpts.length ? nextOpts : old.options,
+              correct: rep.correct && nextOpts.some((o) => o.key === rep.correct) ? rep.correct : old.correct,
+              isCancelled: !!rep.isCancelled,
+              hasImage: !!rep.hasImage,
+              possibleOcrError: !!rep.possibleOcrError,
+              sourcePageIndex: Number.isInteger(rep.sourcePageIndex) ? rep.sourcePageIndex : old.sourcePageIndex,
+            };
+          });
           return d;
         }),
       toggleStar: (testId, questionId) =>
@@ -311,7 +382,25 @@ export function AppProvider({ children }) {
           }
           return d;
         }),
-      mergeEnrichedQuestions: (testId, items, { overwrite = false } = {}) =>
+      markQuestionsMastered: (questionIds) =>
+        mutate((d) => {
+          if (!d.questionStats) d.questionStats = {};
+          for (const qid of questionIds || []) {
+            if (d.questionStats[qid]) {
+              d.questionStats[qid].mastered = true;
+            }
+          }
+          return d;
+        }),
+      restoreQuestionStats: (snapshot) =>
+        mutate((d) => {
+          if (!d.questionStats) d.questionStats = {};
+          for (const [qid, rec] of Object.entries(snapshot || {})) {
+            d.questionStats[qid] = { ...rec };
+          }
+          return d;
+        }),
+      mergeEnrichedQuestions: (testId, items, { overwrite = false, allowClear = false } = {}) =>
         mutate((d) => {
           const x = d.tests.find((tt) => tt.id === testId);
           if (!x) return d;
@@ -320,13 +409,20 @@ export function AppProvider({ children }) {
             const it = byId.get(String(q.id));
             if (!it) return q;
             const n = { ...q, options: q.options.map((o) => ({ ...o })) };
-            if ((overwrite || !n.hint) && it.hint) n.hint = it.hint;
-            if ((overwrite || !n.explanation) && it.explanation) n.explanation = it.explanation;
+            if (overwrite && allowClear) {
+              n.hint = String(it.hint || '').trim();
+              n.explanation = String(it.explanation || '').trim();
+            } else {
+              if ((overwrite || !n.hint) && it.hint) n.hint = it.hint;
+              if ((overwrite || !n.explanation) && it.explanation) n.explanation = it.explanation;
+            }
             if (!n.correct && it.correct && LETTERS.includes(it.correct) && n.options.some((o) => o.key === it.correct)) {
               n.correct = it.correct;
             }
             n.options.forEach((o) => {
-              if ((overwrite || !o.explanation) && it.options?.[o.key]) {
+              if (overwrite && allowClear && it.options && o.key in it.options) {
+                o.explanation = String(it.options[o.key] || '').trim();
+              } else if ((overwrite || !o.explanation) && it.options?.[o.key]) {
                 o.explanation = String(it.options[o.key]);
               }
             });

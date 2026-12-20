@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   signalAppReady: () => ipcRenderer.invoke('app:ready'),
@@ -9,6 +9,17 @@ contextBridge.exposeInMainWorld('api', {
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   openDataFolder: () => ipcRenderer.invoke('db:openFolder'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  getFilePath: (file) => {
+    try {
+      return webUtils && file ? webUtils.getPathForFile(file) || '' : '';
+    } catch {
+      return '';
+    }
+  },
+  checkFileExists: (filePath) => ipcRenderer.invoke('fs:exists', filePath),
+  pickPdfFile: () => ipcRenderer.invoke('pdf:pickFile'),
+  renderPdfPage: (payload) => ipcRenderer.invoke('pdf:renderPage', payload),
+  rescanPdfQuestions: (payload) => ipcRenderer.invoke('pdf:rescanQuestions', payload),
   saveTestPackFile: (payload) => ipcRenderer.invoke('pack:saveFile', payload),
   openTestPackFile: () => ipcRenderer.invoke('pack:openFile'),
   parsePdf: (payload) => ipcRenderer.invoke('pdf:parse', payload),
@@ -27,5 +38,15 @@ contextBridge.exposeInMainWorld('api', {
   aiTest: (ai) => ipcRenderer.invoke('ai:test', ai),
   aiListModels: (ai) => ipcRenderer.invoke('ai:listModels', ai),
   setWindowTheme: (theme) => ipcRenderer.invoke('win:theme', theme),
+  setWindowFullScreen: (flag) => ipcRenderer.invoke('win:setFullScreen', flag),
+  getUpdateInfo: () => ipcRenderer.invoke('update:info'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateStatus: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('update:status', handler);
+    return () => ipcRenderer.removeListener('update:status', handler);
+  },
   isElectron: true,
 });

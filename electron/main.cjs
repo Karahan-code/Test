@@ -4,9 +4,22 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell } = require('electron');
 const store = require('./store.cjs');
-const { parsePdfDocument, parsePdfBuffer, verifyAndRepairQuestions } = require('./parser.cjs');
-const { parsePdfWithAI, enrichQuestions, repairBrokenQuestionsWithAI, listProviderModels, testProviderConnection } = require('./ai.cjs');
+const {
+  parsePdfDocument,
+  parsePdfBuffer,
+  verifyAndRepairQuestions,
+  renderPdfPagePng,
+  rescanSpecificQuestions,
+} = require('./parser.cjs');
+const {
+  parsePdfWithAI,
+  enrichQuestions,
+  repairBrokenQuestionsWithAI,
+  listProviderModels,
+  testProviderConnection,
+} = require('./ai.cjs');
 const { renderPdfPagesToPngs } = require('./pdf-render.cjs');
+const { createUpdater } = require('./updater.cjs');
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const isDev = !!DEV_URL;
@@ -17,6 +30,7 @@ const OVERLAY = {
 
 let win = null;
 let splashWin = null;
+let updater = null;
 let revealDone = false;
 let rendererReady = false;
 let minTimerDone = false;
@@ -140,7 +154,7 @@ function createWindow() {
     query: {
       theme: prefs.theme,
       lang: prefs.lang,
-      version: app.getVersion() || '1.5.0',
+      version: app.getVersion() || '1.6.0',
       icon: iconUrl,
     },
   });
@@ -202,6 +216,12 @@ function createWindow() {
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 }
 
+function sendEvent(channel, payload) {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(channel, payload);
+  }
+}
+
 app.whenReady().then(() => {
   if (!isDev) {
     session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
@@ -215,7 +235,23 @@ app.whenReady().then(() => {
       });
     });
   }
+
+  updater = createUpdater({
+    sendStatus: (status) => sendEvent('update:status', status),
+  });
+
   createWindow();
+
+  // Silent startup update check ~3s after launch (ONLY when packaged & user hasn't disabled autoCheckUpdates)
+  if (app.isPackaged) {
+    const prefs = store.readInitialPrefsSync();
+    if (prefs.autoCheckUpdates !== false) {
+      setTimeout(() => {
+        updater?.checkForUpdates({ silent: true }).catch(() => {});
+      }, 3200);
+    }
+  }
+
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });
 
@@ -225,7 +261,7 @@ app.on('window-all-closed', () => {
 
 /**
  * Loads the persisted decrypted API key & model for the active provider so pdf:parse,
- * ai:enrich, ai:listModels, and ai:test ALWAYS read from the exact same source of truth.
+ * pdf:rescanQuestions, ai:enrich, ai:listModels, and ai:test ALWAYS read from the exact same source of truth.
  */
 async function resolveAiConfig(overrideAi) {
   const db = await store.load();
@@ -241,12 +277,6 @@ async function resolveAiConfig(overrideAi) {
     model: (overrideAi?.model || '').trim() || storedModel,
     baseUrl: (overrideAi?.baseUrl || '').trim() || storedBase,
   };
-}
-
-function sendEvent(channel, payload) {
-  if (win && !win.isDestroyed()) {
-    win.webContents.send(channel, payload);
-  }
 }
 
 // ---------------------------------------------------------------- IPC
@@ -269,6 +299,106 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
     await shell.openExternal(url);
   }
 });
+
+// Auto-update IPC (Setup NSIS + Portable GitHub check)
+ipcMain.handle('update:info', () => updater?.getInfo() || { isPortable: false, isPackaged: app.isPackaged, currentVersion: app.getVersion() });
+ipcMain.handle('update:check', () => updater?.checkForUpdates({ silent: false }) || { ok: false });
+ipcMain.handle('update:download', () => updater?.downloadUpdate() || { ok: false });
+ipcMain.handle('update:install', () => updater?.installUpdate() || { ok: false });
+
+// Focus / Fullscreen toggle
+ipcMain.handle('win:setFullScreen', (_e, flag) => {
+  if (!win || win.isDestroyed()) return { ok: false, isFullScreen: false };
+  try {
+    win.setFullScreen(Boolean(flag));
+    return { ok: true, isFullScreen: win.isFullScreen() };
+  } catch {
+    return { ok: false, isFullScreen: false };
+  }
+});
+
+// Source PDF picker & existence check for Re-scan / PDF Page Preview
+ipcMain.handle('fs:exists', (_e, filePath) => {
+  if (typeof filePath !== 'string' || !filePath.trim()) return false;
+  try {
+    return fs.existsSync(filePath);
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('pdf:pickFile', async () => {
+  try {
+    const res = await dialog.showOpenDialog(win || undefined, {
+      properties: ['openFile'],
+      filters: [{ name: 'PDF (*.pdf)', extensions: ['pdf'] }],
+    });
+    if (res.canceled || !res.filePaths?.length) return { ok: false, cancelled: true };
+    const filePath = res.filePaths[0];
+    return { ok: true, filePath, fileName: path.basename(filePath) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// Render a single PDF page via MuPDF for Source PDF Page Preview & Region Crop
+ipcMain.handle('pdf:renderPage', async (_e, { filePath, data, pageIndex = 0, scale = 2.0 }) => {
+  try {
+    let buffer = null;
+    if (data) {
+      buffer = Buffer.from(data);
+    } else if (typeof filePath === 'string' && filePath.trim() && fs.existsSync(filePath)) {
+      buffer = await fs.promises.readFile(filePath);
+    } else {
+      return { ok: false, error: 'file_not_found' };
+    }
+    return await renderPdfPagePng(buffer, pageIndex, { scale });
+  } catch (err) {
+    console.error('[pdf:renderPage] Error:', err);
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// Re-scan & repair ONLY selected/broken question numbers from a source PDF
+ipcMain.handle(
+  'pdf:rescanQuestions',
+  async (_e, { filePath, data, questionNumbers, bookletIndex = 0, bookletLabel = '', useAi = false, ai }) => {
+    try {
+      let buffer = null;
+      if (data) {
+        buffer = Buffer.from(data);
+      } else if (typeof filePath === 'string' && filePath.trim() && fs.existsSync(filePath)) {
+        buffer = await fs.promises.readFile(filePath);
+      } else {
+        return { ok: false, error: 'file_not_found' };
+      }
+
+      const resolvedAi = await resolveAiConfig(ai);
+      const aiReady = resolvedAi.provider === 'ollama' ? !!resolvedAi.baseUrl : !!resolvedAi.apiKey;
+      const aiRepairFn =
+        useAi && aiReady
+          ? async ({ broken, rawPages, signal }) =>
+              repairBrokenQuestionsWithAI(resolvedAi, {
+                buffer,
+                broken,
+                rawPages,
+                renderPagesToPng: renderPdfPagesToPngs,
+                signal,
+              })
+          : null;
+
+      return await rescanSpecificQuestions(buffer, {
+        questionNumbers,
+        bookletIndex,
+        bookletLabel,
+        aiRepairFn,
+      });
+    } catch (err) {
+      console.error('[pdf:rescanQuestions] Error:', err);
+      return { ok: false, error: String(err.message || err) };
+    }
+  }
+);
 
 // .testpack native Save & Open dialogs
 ipcMain.handle('pack:saveFile', async (_e, { defaultName, content }) => {

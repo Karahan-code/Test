@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../i18n';
 import { PROVIDERS, getProviderMeta } from '../aiProviders';
+import { EXAM_PRESETS, getExamPreset } from '../presets';
+import { getAvailableVoices, isTtsSupported, TTS_SPEEDS } from '../tts';
 import { Btn, ConfirmModal, TopControls } from '../components/ui';
 import { ModelSelector } from '../components/ModelSelector';
 import { playClick } from '../sound';
+import { formatDateTime } from '../utils';
 import {
+  IconArrowUpCircle,
+  IconCheck,
   IconDownload,
   IconEye,
   IconFolderOpen,
   IconMoon,
+  IconRefresh,
   IconSun,
   IconTrash,
   IconUpload,
@@ -48,7 +54,14 @@ function Seg({ options, value, onChange }) {
   );
 }
 
-export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
+export function SettingsPanel({
+  onExportFullBackup,
+  onImportBackup,
+  updateStatus,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
+} = {}) {
   const { c, t, settings, actions, themeName, lang, setTheme, setLang, api, aiEnabled, toast } = useApp();
   const [showKey, setShowKey] = useState(false);
   const [status, setStatus] = useState(null);
@@ -56,11 +69,17 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
   const [refreshing, setRefreshing] = useState(false);
   const [liveModels, setLiveModels] = useState({});
   const [dataPath, setDataPath] = useState('');
-  const [appVersion, setAppVersion] = useState('1.5.0');
+  const [appVersion, setAppVersion] = useState('1.6.0');
   const [confirmClearKeys, setConfirmClearKeys] = useState(false);
+  const [voices, setVoices] = useState(() => getAvailableVoices());
 
   const soundEnabled = settings.soundEnabled !== false;
   const soundVolume = typeof settings.soundVolume === 'number' ? settings.soundVolume : 40;
+  const ttsRate = typeof settings.ttsRate === 'number' ? settings.ttsRate : 1.0;
+  const ttsVoice = settings.ttsVoice || '';
+  const ttsReadOptions = settings.ttsReadOptions !== false;
+  const ttsAutoReadNext = !!settings.ttsAutoReadNext;
+  const autoCheckUpdates = settings.autoCheckUpdates !== false;
 
   const hasAnySavedKey = Object.values(settings.apiKeys || {}).some((k) => !!(k || '').trim());
 
@@ -68,6 +87,7 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
   const penaltyRule = Number(settings.penaltyRule) >= 0 ? Number(settings.penaltyRule) : 4;
   const isPresetPenalty = penaltyRule === 4 || penaltyRule === 3 || penaltyRule === 0;
   const [customPenaltyMode, setCustomPenaltyMode] = useState(!isPresetPenalty);
+  const activeExamPreset = settings.examPreset || 'custom';
 
   const providerId = settings.aiProvider || 'gemini';
   const meta = getProviderMeta(providerId);
@@ -84,6 +104,15 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
     api.getAppVersion?.().then((v) => v && setAppVersion(v));
   }, [api]);
 
+  // Populate OS speech voices asynchronously (Chromium fires voiceschanged)
+  useEffect(() => {
+    if (!isTtsSupported()) return;
+    const sync = () => setVoices(getAvailableVoices());
+    sync();
+    window.speechSynthesis.addEventListener?.('voiceschanged', sync);
+    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', sync);
+  }, []);
+
   const refreshModels = useCallback(
     async ({ silent = false } = {}) => {
       setRefreshing(true);
@@ -95,7 +124,6 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
         });
         if (res?.ok && Array.isArray(res.models)) {
           setLiveModels((prev) => ({ ...prev, [providerId]: res.models }));
-          // Auto-select the first discovered Ollama model when none is selected yet
           if (providerId === 'ollama' && !currentModel && res.models.length > 0) {
             actions.setProviderModel('ollama', res.models[0].id);
           }
@@ -111,7 +139,6 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
     [api, providerId, currentKey, ollamaUrl, currentModel, actions, toast, t]
   );
 
-  // Auto-populate Ollama local models when switching to Ollama
   useEffect(() => {
     if (providerId === 'ollama' && !liveModels.ollama) {
       refreshModels({ silent: true });
@@ -122,6 +149,18 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
     setStatus(null);
     setShowKey(false);
     actions.setSettings({ aiProvider: nextProv });
+  };
+
+  const applyExamPreset = (id) => {
+    playClick();
+    const p = getExamPreset(id);
+    const patch = { examPreset: p.id };
+    if (p.maxScore) patch.maxScore = p.maxScore;
+    if (p.penaltyRule !== null) {
+      patch.penaltyRule = p.penaltyRule;
+      setCustomPenaltyMode(false);
+    }
+    actions.setSettings(patch);
   };
 
   const testConnection = async () => {
@@ -154,6 +193,11 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
 
   const selectedModelMeta = modelsForProvider.find((m) => m.id === currentModel);
   const isSelectedPdf = selectedModelMeta ? selectedModelMeta.capability === 'pdf' : providerId === 'gemini';
+
+  const isCheckingUpdates = updateStatus?.state === 'checking';
+  const isDownloadingUpdate = updateStatus?.state === 'downloading';
+  const isPortableUpdate = updateStatus?.isPortable || !updateStatus?.canAutoInstall;
+  const lastChecked = updateStatus?.checkedAt || settings.lastUpdateCheck;
 
   return (
     <div className="space-y-5">
@@ -188,9 +232,11 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
             />
           </div>
         </div>
+      </Section>
 
-        {/* Subtle Web Audio Sound Effects Controls */}
-        <div className={`flex flex-wrap items-center gap-x-10 gap-y-4 border-t pt-4 ${c.border}`}>
+      {/* Audio & Speech (Sound Effects + Offline TTS) */}
+      <Section title={t('audioSpeechSection')} desc={t('audioSpeechDesc')}>
+        <div className="flex flex-wrap items-center gap-x-10 gap-y-4">
           <div>
             <div className={`mb-2 text-xs font-medium ${c.sub}`}>{t('soundEffects')}</div>
             <Seg
@@ -222,6 +268,74 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
               className="h-2 w-full cursor-pointer accent-[#4285F4] disabled:opacity-40"
             />
           </div>
+        </div>
+
+        <div className={`grid gap-4 border-t pt-4 md:grid-cols-2 ${c.border}`}>
+          <div>
+            <label className={`mb-1.5 block text-xs font-medium ${c.sub}`}>{t('ttsVoiceLabel')}</label>
+            <select
+              value={ttsVoice}
+              onChange={(e) => actions.setSettings({ ttsVoice: e.target.value })}
+              className={inputCls}
+            >
+              <option value="">{t('ttsVoiceAuto')}</option>
+              {voices.map((v) => (
+                <option key={v.voiceURI} value={v.voiceURI}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={`mb-1.5 block text-xs font-medium ${c.sub}`}>
+              {t('ttsDefaultSpeedLabel')}: <b className={c.text}>{ttsRate}x</b>
+            </label>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {TTS_SPEEDS.map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    actions.setSettings({ ttsRate: sp });
+                  }}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${
+                    Math.abs(ttsRate - sp) < 0.03 ? c.primaryBtn : c.outlineBtn
+                  }`}
+                >
+                  {sp}x
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-3">
+          {[
+            { label: t('ttsReadOptionsLabel'), on: ttsReadOptions, toggle: () => actions.setSettings({ ttsReadOptions: !ttsReadOptions }) },
+            { label: t('ttsAutoReadNextLabel'), on: ttsAutoReadNext, toggle: () => actions.setSettings({ ttsAutoReadNext: !ttsAutoReadNext }) },
+          ].map((item, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => {
+                playClick();
+                item.toggle();
+              }}
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+                item.on ? c.selectedBox : `${c.border} ${c.bg}`
+              } ${c.text}`}
+            >
+              <span
+                className={`flex h-4 w-4 items-center justify-center rounded border ${
+                  item.on ? `${c.primaryBg} ${c.primaryBorder} text-[#FFFFFF]` : `${c.border} ${c.card}`
+                }`}
+              >
+                {item.on && <IconCheck size={11} />}
+              </span>
+              {item.label}
+            </button>
+          ))}
         </div>
       </Section>
 
@@ -257,13 +371,11 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
           </div>
         </div>
 
-        {/* Helpful capability & free-tier hint */}
         <p className={`-mt-1 text-xs ${c.sub}`}>
           {isSelectedPdf ? t('providerPdfNote') : t('providerTextNote')}
           {providerId === 'gemini' ? ` ${t('geminiFreeNote')}` : ''}
         </p>
 
-        {/* Ollama Base URL (no API key) vs Per-Provider API Key */}
         {isOllama ? (
           <div>
             <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{t('baseUrl')}</label>
@@ -342,7 +454,34 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
         </div>
       </Section>
 
+      {/* Scoring, Penalty & Exam Presets */}
       <Section title={t('about')} desc={t('aboutDesc')}>
+        <div>
+          <label className={`mb-2 block text-xs font-medium ${c.sub}`}>{t('examPresetsLabel')}</label>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {EXAM_PRESETS.map((p) => {
+              const active = activeExamPreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyExamPreset(p.id)}
+                  className={`rounded-xl border-2 px-3 py-2.5 text-left transition-colors ${
+                    active ? c.selectedBox : `${c.border} ${c.bg}`
+                  }`}
+                >
+                  <div className={`text-sm font-bold ${active ? c.primaryText : c.text}`}>
+                    {lang === 'tr' ? p.nameTr : p.nameEn}
+                  </div>
+                  <div className={`mt-0.5 text-[11px] leading-snug ${c.sub}`}>
+                    {lang === 'tr' ? p.descTr : p.descEn}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <label className={`mb-1.5 block text-xs font-medium ${c.sub}`}>{t('maxScoreLabel')}</label>
@@ -354,7 +493,7 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
                 value={maxScore}
                 onChange={(e) => {
                   const v = Math.max(1, Math.min(10000, Number(e.target.value) || 100));
-                  actions.setSettings({ maxScore: v });
+                  actions.setSettings({ maxScore: v, examPreset: 'custom' });
                 }}
                 className={`w-28 rounded-xl border px-3.5 py-2 text-sm font-semibold tabular-nums outline-none ${c.input}`}
               />
@@ -363,7 +502,7 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => actions.setSettings({ maxScore: preset })}
+                    onClick={() => actions.setSettings({ maxScore: preset, examPreset: 'custom' })}
                     className={`rounded-full border px-3 py-1 text-xs font-medium ${
                       maxScore === preset ? c.primaryBtn : c.outlineBtn
                     }`}
@@ -383,10 +522,10 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
                 const v = e.target.value;
                 if (v === 'custom') {
                   setCustomPenaltyMode(true);
-                  if (penaltyRule === 0) actions.setSettings({ penaltyRule: 5 });
+                  if (penaltyRule === 0) actions.setSettings({ penaltyRule: 5, examPreset: 'custom' });
                 } else {
                   setCustomPenaltyMode(false);
-                  actions.setSettings({ penaltyRule: Number(v) });
+                  actions.setSettings({ penaltyRule: Number(v), examPreset: 'custom' });
                 }
               }}
               className={inputCls}
@@ -408,7 +547,7 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
                   value={penaltyRule || 4}
                   onChange={(e) => {
                     const n = Math.max(0.5, Math.min(50, Number(e.target.value) || 4));
-                    actions.setSettings({ penaltyRule: n });
+                    actions.setSettings({ penaltyRule: n, examPreset: 'custom' });
                   }}
                   className={`w-24 rounded-xl border px-3 py-1.5 text-sm font-semibold tabular-nums outline-none ${c.input}`}
                 />
@@ -458,13 +597,105 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
         </Section>
       )}
 
-      <Section title={t('appVersionLabel')}>
-        <div className="flex items-center justify-between text-sm">
-          <span className={c.sub}>{t('appName')}</span>
-          <span className={`rounded-full border px-3 py-0.5 text-xs font-semibold ${c.badgePdf}`}>
-            {t('versionText', { v: appVersion })}
-          </span>
+      {/* Updates Card (GitHub Releases) */}
+      <Section title={t('updatesSection')} desc={t('updatesDesc')}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1 text-xs">
+            <div className="flex items-center gap-2">
+              <span className={c.sub}>{t('currentVersionLabel')}:</span>
+              <span className={`rounded-full border px-2.5 py-0.5 font-semibold ${c.badgePdf}`}>v{appVersion}</span>
+              {updateStatus?.isPortable && (
+                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${c.badgeText}`}>
+                  Portable
+                </span>
+              )}
+            </div>
+            <div className={c.sub}>
+              {t('lastCheckedLabel')}: {lastChecked ? formatDateTime(lastChecked, lang) : t('neverChecked')}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onCheckUpdates && (
+              <Btn kind="outline" disabled={isCheckingUpdates || isDownloadingUpdate} onClick={onCheckUpdates}>
+                <IconRefresh size={14} className={isCheckingUpdates ? 'spin' : ''} />
+                {isCheckingUpdates ? t('checkingUpdates') : t('checkUpdatesBtn')}
+              </Btn>
+            )}
+            {updateStatus?.state === 'available' && (
+              isPortableUpdate ? (
+                <Btn onClick={() => api.openExternal?.(updateStatus.releaseUrl)}>
+                  <IconDownload size={14} /> {t('downloadFromGithub')}
+                </Btn>
+              ) : (
+                <Btn onClick={onDownloadUpdate}>
+                  <IconDownload size={14} /> {t('downloadAndUpdate')}
+                </Btn>
+              )
+            )}
+            {updateStatus?.state === 'downloaded' && (
+              <Btn onClick={onInstallUpdate}>
+                <IconArrowUpCircle size={14} /> {t('restartAndInstall')}
+              </Btn>
+            )}
+          </div>
         </div>
+
+        {/* Auto-check on startup toggle */}
+        <button
+          type="button"
+          onClick={() => {
+            playClick();
+            actions.setSettings({ autoCheckUpdates: !autoCheckUpdates });
+          }}
+          className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
+            autoCheckUpdates ? c.selectedBox : `${c.border} ${c.bg}`
+          } ${c.text}`}
+        >
+          <span
+            className={`flex h-4 w-4 items-center justify-center rounded border ${
+              autoCheckUpdates ? `${c.primaryBg} ${c.primaryBorder} text-[#FFFFFF]` : `${c.border} ${c.card}`
+            }`}
+          >
+            {autoCheckUpdates && <IconCheck size={11} />}
+          </span>
+          {t('autoCheckUpdatesLabel')}
+        </button>
+
+        {/* Live download progress / status message */}
+        {isDownloadingUpdate && (
+          <div className="space-y-1.5">
+            <div className={`text-xs font-semibold ${c.primaryText}`}>
+              {t('updateDownloadingTitle', { pct: updateStatus.percent || 0 })}
+            </div>
+            <div className={`h-2 w-full overflow-hidden rounded-full ${c.track}`}>
+              <div
+                className={`h-full rounded-full transition-all ${c.primaryBg}`}
+                style={{ width: `${Math.max(4, updateStatus.percent || 0)}%` }}
+              />
+            </div>
+          </div>
+        )}
+        {updateStatus?.state === 'not-available' && (
+          <div className={`text-xs font-medium ${c.correctText}`}>{t('upToDateMsg', { v: appVersion })}</div>
+        )}
+        {updateStatus?.state === 'available' && (
+          <div className={`text-xs font-semibold ${c.primaryText}`}>
+            {t('updateAvailableTitle', { v: updateStatus.version })}
+          </div>
+        )}
+        {updateStatus?.state === 'error' && updateStatus.error && (
+          <div className={`text-xs ${c.wrongText}`}>{updateStatus.error}</div>
+        )}
+
+        {updateStatus?.releaseNotes && (
+          <div className={`rounded-xl border p-3.5 text-xs ${c.border} ${c.bg}`}>
+            <div className={`mb-1.5 font-semibold ${c.text}`}>{t('releaseNotesLabel')}</div>
+            <div className={`max-h-40 overflow-y-auto whitespace-pre-line leading-relaxed ${c.sub}`}>
+              {updateStatus.releaseNotes}
+            </div>
+          </div>
+        )}
       </Section>
 
       {confirmClearKeys && (
@@ -484,7 +715,7 @@ export function SettingsPanel({ onExportFullBackup, onImportBackup } = {}) {
   );
 }
 
-export function SettingsView({ onExportFullBackup, onImportBackup }) {
+export function SettingsView(props) {
   const { c, t } = useApp();
   return (
     <div className="flex h-full flex-col">
@@ -494,7 +725,7 @@ export function SettingsView({ onExportFullBackup, onImportBackup }) {
       </header>
       <div className="flex-1 overflow-y-auto px-8 pb-10">
         <div className="mx-auto max-w-3xl">
-          <SettingsPanel onExportFullBackup={onExportFullBackup} onImportBackup={onImportBackup} />
+          <SettingsPanel {...props} />
         </div>
       </div>
     </div>

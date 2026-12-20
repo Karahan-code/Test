@@ -5,6 +5,7 @@ import { Menu, Btn, TopControls } from '../components/ui';
 import { testMenuItems } from '../components/testMenu';
 import { folderMenuItems } from '../components/folderMenu';
 import {
+  IconBulb,
   IconCheck,
   IconChevron,
   IconDots,
@@ -32,6 +33,7 @@ import {
   fmt2,
   formatDate,
   getFolderAncestors,
+  getTestHintCoverage,
   sampleQuestions,
 } from '../utils';
 
@@ -881,6 +883,38 @@ function FolderListRow({ folder, isDragOver, dropProps, onOpen, onAction }) {
 }
 
 // ---------------------------------------------------------------------------
+// Hints Available Pill Badge (Cards, Tiles, List, Details)
+// ---------------------------------------------------------------------------
+function HintsBadge({ test }) {
+  const { t, themeName } = useApp();
+  const cov = getTestHintCoverage(test);
+  if (!cov.hasAny) return null;
+  const isDark = themeName === 'dark';
+  const cls = cov.full
+    ? isDark
+      ? 'bg-[#132218] text-[#34A853] border-[#1F4D2E]'
+      : 'bg-[#E6F4EA] text-[#1E8E3E] border-[#B7DFC4]'
+    : isDark
+      ? 'bg-[#162235] text-[#60A5FA] border-[#243B5E]'
+      : 'bg-[#E8F0FE] text-[#1967D2] border-[#AECBFA]';
+
+  const label = cov.full
+    ? t('hintsReadyBadge')
+    : t('hintsPartialBadge', { covered: cov.covered, total: cov.total });
+  const tip = t('hintsCoverageTooltip', { hints: cov.hints, expl: cov.explanations, total: cov.total });
+
+  return (
+    <span
+      title={tip}
+      className={`inline-flex flex-none items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${cls}`}
+    >
+      <IconBulb size={10} />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Test Components (Cards, Tiles, List)
 // ---------------------------------------------------------------------------
 function scoreTone(att, max, c) {
@@ -910,9 +944,12 @@ function TestCard({ test, enrichJob, onCancelEnrich, onTestAction }) {
           <IconFile size={20} />
         </div>
         <div className="min-w-0 flex-1">
-          <h3 className={`truncate text-base font-semibold ${c.text}`} title={test.name}>
-            {test.name}
-          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className={`truncate text-base font-semibold ${c.text}`} title={test.name}>
+              {test.name}
+            </h3>
+            <HintsBadge test={test} />
+          </div>
           <div className={`mt-0.5 flex items-center gap-2 text-xs ${c.sub}`}>
             <span>{test.questions.length === 1 ? t('questionsCount1') : t('questionsCount', { n: test.questions.length })}</span>
             {folder && (
@@ -980,8 +1017,11 @@ function TestTile({ test, enrichJob, onCancelEnrich, onTestAction }) {
         <IconFile size={18} />
       </div>
       <div className="min-w-0 flex-1">
-        <div className={`truncate text-sm font-semibold ${c.text}`} title={test.name}>
-          {test.name}
+        <div className="flex items-center gap-1.5">
+          <div className={`truncate text-sm font-semibold ${c.text}`} title={test.name}>
+            {test.name}
+          </div>
+          <HintsBadge test={test} />
         </div>
         {enrichJob ? (
           <EnrichBadge job={enrichJob} onCancel={onCancelEnrich} />
@@ -1040,6 +1080,7 @@ function TestListRow({ test, enrichJob, onCancelEnrich, onTestAction }) {
       <span className={`min-w-0 flex-1 truncate text-sm font-medium ${c.text}`} title={test.name}>
         {test.name}
       </span>
+      <HintsBadge test={test} />
       {enrichJob ? (
         <EnrichBadge job={enrichJob} onCancel={onCancelEnrich} compact />
       ) : (
@@ -1239,6 +1280,7 @@ function DetailsView({
                   <div className="flex items-center gap-2.5">
                     <IconFile size={16} className={`flex-none ${c.primaryText}`} />
                     <span className={`truncate font-medium ${c.text}`}>{test.name}</span>
+                    <HintsBadge test={test} />
                     {ej && <EnrichBadge job={ej} onCancel={() => onCancelEnrich(test.id)} compact />}
                   </div>
                 </td>

@@ -15,6 +15,9 @@ const {
   buildLines,
   formatQuestionStem,
   isGarbledText,
+  inspectQuestionIssues,
+  renderPdfPagePng,
+  rescanSpecificQuestions,
 } = require('../electron/parser.cjs');
 
 // ---------------------------------------------------------------------------
@@ -468,7 +471,50 @@ assert.strictEqual(rBottom.questions[0].options.length, 5, 'option E at y=52 abo
 assert.strictEqual(rBottom.questions[0].options[4].text, 'Firefox');
 
 // ---------------------------------------------------------------------------
-// 4. Real PDF binary tests via MuPDF WASM
+// 3c. v1.6.0 Cancelled Questions & sourcePageIndex Tests
+// ---------------------------------------------------------------------------
+const cancelledTr = parseText(`1. 1923 yılında cumhuriyet ilan edilmiştir.
+A) Doğru
+B) Yanlış
+C) Belirsiz
+D) Hiçbiri
+2. Bu soru iptal edilmiştir.
+3. This question has been cancelled by the exam board.
+4. Ankara hangi bölgededir?
+A) Ege
+B) İç Anadolu
+C) Akdeniz
+D) Marmara
+Cevap Anahtarı: 1-A 4-B`);
+
+assert.strictEqual(cancelledTr.questions.length, 4, 'cancelled questions kept in sequence');
+assert.strictEqual(cancelledTr.questions[1].isCancelled, true, 'TR cancelled detected');
+assert.strictEqual(cancelledTr.questions[1].options.length, 1, 'TR cancelled has exactly 1 option');
+assert.strictEqual(cancelledTr.questions[1].correct, 'A', 'TR cancelled correct is A (index 0)');
+assert.ok(cancelledTr.questions[1].options[0].text.includes('Bu soru iptal edilmiştir'), 'TR cancelled option label');
+assert.deepStrictEqual(
+  inspectQuestionIssues(cancelledTr.questions[1], { hasKey: true }),
+  [],
+  'cancelled TR question must be excluded from <4 options error checks'
+);
+
+assert.strictEqual(cancelledTr.questions[2].isCancelled, true, 'EN cancelled detected');
+assert.strictEqual(cancelledTr.questions[2].options.length, 1, 'EN cancelled has exactly 1 option');
+assert.strictEqual(cancelledTr.questions[2].correct, 'A', 'EN cancelled correct is A (index 0)');
+assert.ok(cancelledTr.questions[2].options[0].text.includes('This question was cancelled'), 'EN cancelled option label');
+assert.deepStrictEqual(
+  inspectQuestionIssues(cancelledTr.questions[2], { hasKey: true }),
+  [],
+  'cancelled EN question must be excluded from <4 options error checks'
+);
+
+// Verify sourcePageIndex on AÖF multi-page parse (0-based)
+assert.strictEqual(resAof.booklets[0].questions[0].sourcePageIndex, 0, 'Q1 on page 1 -> sourcePageIndex 0');
+assert.strictEqual(resAof.booklets[0].questions[4].sourcePageIndex, 1, 'Q5 on page 2 -> sourcePageIndex 1');
+assert.strictEqual(resAof.booklets[1].questions[0].sourcePageIndex, 3, 'Booklet B Q1 on page 4 -> sourcePageIndex 3');
+
+// ---------------------------------------------------------------------------
+// 4. Real PDF binary tests via MuPDF WASM (including v1.6.0 renderPdfPagePng & rescan)
 // ---------------------------------------------------------------------------
 (async () => {
   const samplePdfPath = path.join(__dirname, '..', 'samples', 'sample-test.pdf');
@@ -480,8 +526,27 @@ assert.strictEqual(rBottom.questions[0].options[4].text, 'Firefox');
     assert.strictEqual(pdfRes.questions.length, 6);
     assert.deepStrictEqual(pdfRes.questions.map((q) => q.correct), ['B', 'C', 'B', 'D', 'B', 'C']);
     assert.strictEqual(pdfRes.questions[0].text, "Türkiye'nin başkenti neresidir?");
+    assert.strictEqual(typeof pdfRes.questions[0].sourcePageIndex, 'number');
+
+    // v1.6.0 MuPDF Page-to-PNG preview render
+    const rendered = await renderPdfPagePng(buf, 0, 1.5);
+    assert.strictEqual(rendered.ok, true, 'renderPdfPagePng returns ok');
+    assert.ok(rendered.dataUrl.startsWith('data:image/png;base64,'), 'valid PNG dataUrl');
+    assert.ok(rendered.pageCount >= 1 && rendered.width > 100 && rendered.height > 100, 'valid dimensions');
+
+    // v1.6.0 Targeted rescan of specific questions
+    const rescan = await rescanSpecificQuestions(buf, {
+      questionNumbers: [1, 4],
+      bookletIndex: 0,
+      fileName: 'sample-test.pdf',
+    });
+    assert.strictEqual(rescan.ok, true, 'rescanSpecificQuestions succeeds');
+    assert.ok(rescan.repaired[1] && rescan.repaired[4], 'repaired map contains requested numbers only');
+    assert.strictEqual(rescan.repaired[2], undefined, 'untouched question excluded');
+    assert.strictEqual(rescan.repaired[1].correct, 'B');
+    assert.strictEqual(rescan.repaired[4].correct, 'D');
   }
-  console.log('ALL PARSER TESTS PASSED: MuPDF, classic, AÖF 2-col + watermark + horizontal table + A/B booklets + itemized stems + OCR detector');
+  console.log('ALL PARSER TESTS PASSED: MuPDF, classic, AÖF 2-col + watermark + horizontal table + A/B booklets + itemized stems + OCR detector + cancelled Qs + page PNG + targeted rescan');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

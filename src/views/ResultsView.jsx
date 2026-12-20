@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, TopControls } from '../components/ui';
-import { IconCheck, IconChevron, IconRefresh, IconX, IconHome, IconPlay } from '../components/Icons';
+import { IconCheck, IconChevron, IconRefresh, IconX, IconHome, IconPlay, IconBan, IconNote } from '../components/Icons';
+import { ImageLightbox } from '../components/ImageLightbox';
 import { fmt2, formatDuration, formatStemForDisplay } from '../utils';
 
 function Metric({ label, value, tone, big }) {
@@ -20,6 +21,7 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
   const { c, t, scoring } = useApp();
   const { attempt, questions, testName } = result;
   const [open, setOpen] = useState({});
+  const [lightboxSrc, setLightboxSrc] = useState(null);
 
   const maxScore = attempt.maxScore ?? scoring.maxScore ?? 100;
   const penaltyRule = attempt.penaltyRule ?? scoring.penaltyRule ?? 4;
@@ -97,6 +99,11 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                         {st === 'correct' ? <IconCheck size={14} /> : st === 'wrong' ? <IconX size={14} /> : <span className="text-xs font-bold">–</span>}
                       </span>
                       <div className="min-w-0 flex-1">
+                        {q.isCancelled && (
+                          <span className="mb-1 inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2 py-0.5 text-[10px] font-semibold text-[#F59E0B]">
+                            <IconBan size={11} /> {t('cancelledQuestionBadge')}
+                          </span>
+                        )}
                         <div className={`whitespace-pre-line text-sm font-semibold leading-relaxed ${c.text}`}>
                           {i + 1}. {formatStemForDisplay(q.text)}
                         </div>
@@ -109,10 +116,19 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                     </button>
                     {isOpen && (
                       <div className={`space-y-2 border-t px-5 py-4 ${c.border}`}>
-                        {q.options.map((o) => {
+                        {q.questionImage && (
+                          <img
+                            src={q.questionImage}
+                            alt=""
+                            onClick={() => setLightboxSrc(q.questionImage)}
+                            className={`mb-2 max-h-48 cursor-zoom-in rounded-xl border object-contain ${c.border}`}
+                          />
+                        )}
+                        {q.options.map((o, oi) => {
                           const right = o.key === q.correct;
                           const mine = o.key === a;
                           const cls = right ? c.correctBox : mine ? c.wrongBox : `${c.bg} ${c.border}`;
+                          const optImg = q.optionImages?.[oi];
                           return (
                             <div key={o.key} className={`rounded-xl border px-4 py-2.5 ${cls}`}>
                               <div className={`text-sm ${c.text}`}>
@@ -121,6 +137,14 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                                 {right && <span className={`ml-2 text-xs font-bold ${c.correctText}`}>✓ {t('correctAnswer')}</span>}
                                 {mine && !right && <span className={`ml-2 text-xs font-bold ${c.wrongText}`}>✕ {t('yourAnswer')}</span>}
                               </div>
+                              {optImg && (
+                                <img
+                                  src={optImg}
+                                  alt=""
+                                  onClick={() => setLightboxSrc(optImg)}
+                                  className={`mt-2 max-h-32 cursor-zoom-in rounded-lg border object-contain ${c.border}`}
+                                />
+                              )}
                               {o.explanation && <p className={`mt-1 text-xs leading-relaxed ${c.sub}`}>{o.explanation}</p>}
                             </div>
                           );
@@ -129,6 +153,15 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                           <p className={`pt-1 text-sm leading-relaxed ${c.text}`}>
                             <b className={c.primaryText}>{t('explanationTitle')}: </b>
                             {q.explanation}
+                          </p>
+                        )}
+                        {q.userNote && (
+                          <p className={`flex items-start gap-1.5 rounded-xl border px-3 py-2 text-xs leading-relaxed ${c.border} ${c.bg} ${c.text}`}>
+                            <IconNote size={13} className="mt-0.5 flex-none text-[#F59E0B]" />
+                            <span>
+                              <b className="text-[#F59E0B]">{t('myNote')}: </b>
+                              {q.userNote}
+                            </span>
                           </p>
                         )}
                       </div>
@@ -140,6 +173,7 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
           </div>
         </div>
       </div>
+      {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
     </div>
   );
 }

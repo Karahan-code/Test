@@ -209,6 +209,64 @@ export const IconPackage = make(
     <path d="M12 12 20 7.5M12 12v9M12 12 4 7.5" />
   </>
 );
+export const IconCrop = make(
+  <>
+    <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+    <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+  </>
+);
+export const IconMaximize = make(
+  <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+);
+export const IconMinimize = make(
+  <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
+);
+export const IconNote = make(
+  <>
+    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+    <path d="M14 3v6h6M8 13h8M8 17h5" />
+  </>
+);
+export const IconCards = make(
+  <>
+    <rect x="4" y="6" width="16" height="13" rx="2" />
+    <path d="M7 3h10" />
+  </>
+);
+export const IconPause = make(
+  <>
+    <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" />
+    <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" />
+  </>
+);
+export const IconStop = make(<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />);
+export const IconWrench = make(
+  <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z" />
+);
+export const IconArrowUpCircle = make(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m8.5 12 3.5-3.5L15.5 12M12 16V8.5" />
+  </>
+);
+export const IconBan = make(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m5.6 5.6 12.8 12.8" />
+  </>
+);
+export const IconZoomIn = make(
+  <>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m21 21-4.3-4.3M11 8v6M8 11h6" />
+  </>
+);
+export const IconZoomOut = make(
+  <>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m21 21-4.3-4.3M8 11h6" />
+  </>
+);
 
 export function AppLogo({ size = 24 }) {
   return <img src="./icon.svg" width={size} height={size} alt="" draggable="false" />;

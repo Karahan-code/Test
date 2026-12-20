@@ -3,6 +3,7 @@ import { useApp } from '../i18n';
 import { Btn, Modal } from './ui';
 import { IconBulb, IconCheck, IconClock, IconFile, IconFolder, IconShuffle } from './Icons';
 import { playClick } from '../sound';
+import { EXAM_PRESETS, getExamPreset } from '../presets';
 import {
   DEFAULT_FOLDER_COLOR,
   getDescendantFolderIds,
@@ -18,7 +19,7 @@ import {
  * mistake prioritization, and Study vs Exam mode.
  */
 export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
-  const { db, c, t } = useApp();
+  const { db, c, t, lang, settings, actions, toast } = useApp();
 
   // Compute initial selected test IDs based on folder scope
   const initialSelected = useMemo(() => {
@@ -29,14 +30,36 @@ export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
     return new Set(db.tests.map((x) => x.id));
   }, [db.folders, db.tests, initialFolderId]);
 
+  const initPreset = getExamPreset(settings.examPreset || 'custom');
   const [selectedTestIds, setSelectedTestIds] = useState(initialSelected);
-  const [countMode, setCountMode] = useState('20'); // '10' | '20' | '40' | '60' | 'all' | 'custom'
-  const [customCount, setCustomCount] = useState(25);
+  const [presetId, setPresetId] = useState(initPreset.id);
+  const [countMode, setCountMode] = useState(initPreset.questions ? 'custom' : '20');
+  const [customCount, setCustomCount] = useState(initPreset.questions || 25);
   const [shuffleQs, setShuffleQs] = useState(true);
   const [shuffleOpts, setShuffleOpts] = useState(true);
   const [prioritizeMistakes, setPrioritizeMistakes] = useState(false);
   const [mode, setMode] = useState('study');
-  const [minutes, setMinutes] = useState(20);
+  const [minutes, setMinutes] = useState(initPreset.minutes || 20);
+
+  const applyPreset = (id) => {
+    playClick();
+    setPresetId(id);
+    const p = getExamPreset(id);
+    if (p.questions) {
+      setCountMode('custom');
+      setCustomCount(p.questions);
+    }
+    if (p.minutes) setMinutes(p.minutes);
+  };
+
+  const makeDefaultPreset = () => {
+    const p = getExamPreset(presetId);
+    const patch = { examPreset: p.id };
+    if (p.maxScore) patch.maxScore = p.maxScore;
+    if (p.penaltyRule !== null) patch.penaltyRule = p.penaltyRule;
+    actions.setSettings(patch);
+    toast(t('presetSavedDefault', { name: lang === 'tr' ? p.nameTr : p.nameEn }));
+  };
 
   // Build flat DFS folder tree for clean checklist display
   const treeRows = useMemo(() => {
@@ -142,6 +165,11 @@ export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
     const folderObj = initialFolderId ? db.folders.find((f) => f.id === initialFolderId) : null;
     const title = folderObj ? `${t('mixExam')} · ${folderObj.name}` : t('mixExam');
     const folderIds = [...new Set(picked.map((q) => q.sourceFolderId).filter(Boolean))];
+    const activePreset = getExamPreset(presetId);
+    const scoringOverride =
+      activePreset.id !== 'custom' && activePreset.maxScore
+        ? { maxScore: activePreset.maxScore, penaltyRule: activePreset.penaltyRule }
+        : null;
 
     onStart({
       testId: null,
@@ -150,6 +178,7 @@ export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
       questions: picked,
       mode,
       limitSec: mode === 'exam' ? Math.max(0, Number(minutes) || 0) * 60 : 0,
+      scoringOverride,
       kind: 'mix',
     });
     onClose();
@@ -261,6 +290,37 @@ export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
                 );
               })
             )}
+          </div>
+        </div>
+
+        {/* Exam Presets Bar */}
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label className={`text-xs font-semibold uppercase tracking-wider ${c.sub}`}>{t('examPresetsLabel')}</label>
+            {presetId !== settings.examPreset && (
+              <button
+                type="button"
+                onClick={makeDefaultPreset}
+                className={`text-xs font-medium hover:underline ${c.primaryText}`}
+              >
+                {t('setAsDefault')}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {EXAM_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                title={lang === 'tr' ? p.descTr : p.descEn}
+                onClick={() => applyPreset(p.id)}
+                className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  presetId === p.id ? c.primaryBtn : c.outlineBtn
+                }`}
+              >
+                {lang === 'tr' ? p.nameTr : p.nameEn}
+              </button>
+            ))}
           </div>
         </div>
 

@@ -1,7 +1,7 @@
 {
   "name": "test-quiz-app",
   "productName": "Test",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Test - turn PDFs into interactive quizzes and exams",
   "author": "Onur",
   "license": "MIT",
@@ -26,6 +26,7 @@
     "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "mupdf": "^1.28.6",
     "pdfjs-dist": "4.10.38",
     "react": "^18.3.1",
@@ -49,6 +50,13 @@
     "appId": "com.onur.test.quizapp",
     "productName": "Test",
     "copyright": "Copyright © 2026 Onur",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Karahan-code",
+        "repo": "Test"
+      }
+    ],
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -77,7 +85,8 @@
         "nsis"
       ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false
     },
     "nsis": {
       "oneClick": true,

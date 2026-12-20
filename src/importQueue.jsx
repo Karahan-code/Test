@@ -76,10 +76,12 @@ export function ImportQueueProvider({ children }) {
       }
       const mode = forcedMode || (settings.parseMode === 'ai' && aiEnabled ? 'ai' : 'local');
       const jobId = uid();
+      const sourcePdfPath = api.getFilePath?.(file) || '';
       const job = {
         id: jobId,
         fileName: file.name,
         file,
+        sourcePdfPath,
         folderId: folderId || null,
         mode,
         status: 'running',

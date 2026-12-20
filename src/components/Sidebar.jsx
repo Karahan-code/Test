@@ -21,6 +21,7 @@ import {
 import { testMenuItems } from './testMenu';
 import { folderMenuItems } from './folderMenu';
 import { playClick } from '../sound';
+import { runGlobalSearch } from '../search';
 import { canMoveFolder, countSubtreeTests, DEFAULT_FOLDER_COLOR, getFolderAncestors } from '../utils';
 
 export function Sidebar({
@@ -28,6 +29,8 @@ export function Sidebar({
   setScope,
   search,
   setSearch,
+  onOpenGlobalSearch,
+  onOpenQuestionInTest,
   onImport,
   onSettings,
   onNavigate,
@@ -74,11 +77,8 @@ export function Sidebar({
     return { starredCount: starred, mistakeCount: mistakes };
   }, [db.tests, db.questionStats]);
 
-  const q = search.trim().toLowerCase();
-  const results = useMemo(
-    () => (q ? db.tests.filter((x) => x.name.toLowerCase().includes(q)) : []),
-    [db.tests, q]
-  );
+  const q = search.trim();
+  const globalRes = useMemo(() => (q ? runGlobalSearch(db, q, { maxQuestions: 12 }) : null), [db, q]);
 
   const childrenOf = (parentId) =>
     db.folders
@@ -340,15 +340,33 @@ export function Sidebar({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && search.trim()) {
+                e.preventDefault();
+                onOpenGlobalSearch?.(search.trim());
+              }
+            }}
             placeholder={t('search')}
-            className={`w-full rounded-xl border py-2 pl-9 pr-8 text-sm outline-none ${c.input}`}
+            className={`w-full rounded-xl border py-2 pl-9 pr-14 text-sm outline-none ${c.input}`}
           />
-          {search && (
+          {search ? (
             <button
               onClick={() => setSearch('')}
               className={`absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 ${c.ghostBtn}`}
             >
               <IconX size={13} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                playClick();
+                onOpenGlobalSearch?.('');
+              }}
+              title="Ctrl+K"
+              className={`absolute right-2 top-1/2 -translate-y-1/2 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${c.border} ${c.sub}`}
+            >
+              Ctrl+K
             </button>
           )}
         </div>
@@ -364,10 +382,83 @@ export function Sidebar({
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 pb-3">
-        {q ? (
-          <div className="space-y-0.5 pt-1">
-            {results.length === 0 && <p className={`px-3 py-4 text-sm ${c.sub}`}>{t('noResults')}</p>}
-            {results.map((x) => testRow(x, true))}
+        {q && globalRes ? (
+          <div className="space-y-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                playClick();
+                onOpenGlobalSearch?.(q);
+              }}
+              className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold ${c.selectedBox} ${c.primaryText}`}
+            >
+              <IconSearch size={13} /> {t('searchAllResults')}
+            </button>
+
+            {globalRes.folders.length === 0 && globalRes.tests.length === 0 && globalRes.questions.length === 0 && (
+              <p className={`px-3 py-4 text-sm ${c.sub}`}>{t('noResults')}</p>
+            )}
+
+            {globalRes.folders.length > 0 && (
+              <div className="space-y-0.5">
+                <div className={`px-2 text-[10px] font-semibold uppercase tracking-wider ${c.sub}`}>
+                  {t('folders')} ({globalRes.folders.length})
+                </div>
+                {globalRes.folders.slice(0, 5).map((item) => (
+                  <button
+                    key={item.folder.id}
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      setScope({ type: 'folder', id: item.folder.id });
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm ${c.sideHover} ${c.text}`}
+                  >
+                    <span style={{ color: item.color }} className="flex flex-none">
+                      <IconFolder size={15} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{item.folder.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {globalRes.tests.length > 0 && (
+              <div className="space-y-0.5">
+                <div className={`px-2 text-[10px] font-semibold uppercase tracking-wider ${c.sub}`}>
+                  {t('testsLabel')} ({globalRes.tests.length})
+                </div>
+                {globalRes.tests.map((item) => testRow(item.test, true))}
+              </div>
+            )}
+
+            {globalRes.questions.length > 0 && (
+              <div className="space-y-1">
+                <div className={`px-2 text-[10px] font-semibold uppercase tracking-wider ${c.sub}`}>
+                  {t('searchFilterQuestions')} ({globalRes.questions.length})
+                </div>
+                {globalRes.questions.slice(0, 6).map((item) => (
+                  <button
+                    key={`${item.test.id}-${item.question.id}`}
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      onOpenQuestionInTest?.(item.test, item.questionIndex);
+                    }}
+                    className={`block w-full rounded-lg border p-2 text-left transition-colors ${c.border} ${c.card} ${c.cardHover}`}
+                  >
+                    <div className={`truncate text-[10px] font-semibold ${c.primaryText}`}>
+                      {item.test.name} · #{item.questionIndex + 1}
+                    </div>
+                    <div className={`mt-0.5 line-clamp-2 text-xs ${c.text}`}>
+                      {item.snippet.before}
+                      {item.snippet.match && <b className={c.primaryText}>{item.snippet.match}</b>}
+                      {item.snippet.after}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <>
