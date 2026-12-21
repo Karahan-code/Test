@@ -15,6 +15,8 @@ function sanitizeFolder(f) {
     name: String(f.name || 'Folder').trim() || 'Folder',
     parentId: f.parentId ? String(f.parentId) : null,
     color: typeof f.color === 'string' && SAFE_COLOR_RE.test(f.color) ? f.color : DEFAULT_FOLDER_COLOR,
+    icon: typeof f.icon === 'string' && f.icon.trim() ? f.icon.trim() : 'folder',
+    iconColor: typeof f.iconColor === 'string' && SAFE_COLOR_RE.test(f.iconColor) ? f.iconColor : '',
     createdAt: f.createdAt || new Date().toISOString(),
   };
 }
@@ -76,7 +78,7 @@ function pickStatsForTests(tests, questionStats) {
 }
 
 /** Export complete library backup (ZERO API keys / local file paths ever included). */
-export function buildFullBackupPack(db, appVersion = '1.6.0') {
+export function buildFullBackupPack(db, appVersion = '1.7.0') {
   const folders = (db.folders || []).map(sanitizeFolder);
   const tests = (db.tests || []).map((t) => sanitizeTest(t, { includeAttempts: true }));
   const questionStats = pickStatsForTests(tests, db.questionStats);
@@ -100,7 +102,7 @@ export function buildFullBackupPack(db, appVersion = '1.6.0') {
 }
 
 /** Export a single test cleanly for sharing (hints, explanations, images, notes, starred preserved; zero API keys/paths). */
-export function buildTestPack(test, db, appVersion = '1.6.0') {
+export function buildTestPack(test, db, appVersion = '1.7.0') {
   const clean = sanitizeTest({ ...test, folderId: null }, { includeAttempts: false });
   return {
     format: 'testpack',
@@ -115,8 +117,26 @@ export function buildTestPack(test, db, appVersion = '1.6.0') {
   };
 }
 
+/** Export multiple selected tests cleanly in one .testpack (zero API keys/paths). */
+export function buildMultiTestPack(tests, _db, appVersion = '1.7.0') {
+  const list = (Array.isArray(tests) ? tests : []).map((t) =>
+    sanitizeTest({ ...t, folderId: null }, { includeAttempts: false })
+  );
+  return {
+    format: 'testpack',
+    schemaVersion: 2,
+    appVersion,
+    kind: 'test',
+    exportedAt: new Date().toISOString(),
+    folders: [],
+    tests: list,
+    questionStats: {},
+    mixAttempts: [],
+  };
+}
+
 /** Export a folder, its nested subfolders, and all tests inside (zero API keys/paths). */
-export function buildFolderPack(folderId, db, appVersion = '1.6.0') {
+export function buildFolderPack(folderId, db, appVersion = '1.7.0') {
   const descendants = getDescendantFolderIds(db.folders || [], folderId);
   const folders = (db.folders || [])
     .filter((f) => descendants.has(f.id))

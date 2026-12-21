@@ -48,5 +48,10 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('update:status', handler);
     return () => ipcRenderer.removeListener('update:status', handler);
   },
+  onNavCommand: (cb) => {
+    const handler = (_e, dir) => cb(dir);
+    ipcRenderer.on('nav:command', handler);
+    return () => ipcRenderer.removeListener('nav:command', handler);
+  },
   isElectron: true,
 });

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, ConfirmModal, Modal, TopControls } from '../components/ui';
+import { NavButtons } from '../components/NavButtons';
 import {
   IconAlertCircle,
   IconBulb,
@@ -28,7 +29,7 @@ import {
  *  - kind === 'starred'  ("Favori Sorular" / "Starred")
  *  - kind === 'mistakes' ("Hata Defteri" / "Mistake Bank")
  */
-export function QuestionBankView({ kind, onStartPractice, onStartFlashcards }) {
+export function QuestionBankView({ kind, nav, onStartPractice, onStartFlashcards }) {
   const { db, c, t, themeName, actions, toast } = useApp();
   const isStarredView = kind === 'starred';
   const isDark = themeName === 'dark';
@@ -155,21 +156,24 @@ export function QuestionBankView({ kind, onStartPractice, onStartFlashcards }) {
     <div className="flex h-full flex-col">
       <header className="space-y-3 px-8 pb-4 pt-5">
         <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2.5">
-              <span
-                style={{ color: isStarredView ? '#F59E0B' : isDark ? '#EA4335' : '#D93025' }}
-                className="flex flex-none"
-              >
-                {isStarredView ? <IconStarFilled size={22} /> : <IconAlertCircle size={22} />}
-              </span>
-              <h1 className={`truncate text-2xl font-bold tracking-tight ${c.text}`}>
-                {isStarredView ? t('starred') : t('mistakeBank')}
-              </h1>
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <NavButtons nav={nav} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2.5">
+                <span
+                  style={{ color: isStarredView ? '#F59E0B' : isDark ? '#EA4335' : '#D93025' }}
+                  className="flex flex-none"
+                >
+                  {isStarredView ? <IconStarFilled size={22} /> : <IconAlertCircle size={22} />}
+                </span>
+                <h1 className={`truncate text-2xl font-bold tracking-tight ${c.text}`}>
+                  {isStarredView ? t('starred') : t('mistakeBank')}
+                </h1>
+              </div>
+              <p className={`mt-0.5 text-sm ${c.sub}`}>
+                {filtered.length === 1 ? t('questionsCount1') : t('questionsCount', { n: filtered.length })}
+              </p>
             </div>
-            <p className={`mt-0.5 text-sm ${c.sub}`}>
-              {filtered.length === 1 ? t('questionsCount1') : t('questionsCount', { n: filtered.length })}
-            </p>
           </div>
           <TopControls />
         </div>

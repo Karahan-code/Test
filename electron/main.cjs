@@ -154,7 +154,7 @@ function createWindow() {
     query: {
       theme: prefs.theme,
       lang: prefs.lang,
-      version: app.getVersion() || '1.6.0',
+      version: app.getVersion() || '1.7.0',
       icon: iconUrl,
     },
   });
@@ -196,6 +196,11 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     if (rendererReady) tryRevealMainWindow();
+  });
+  // Forward Windows mouse Back/Forward side buttons to the renderer navigation history
+  win.on('app-command', (_e, cmd) => {
+    if (cmd === 'browser-backward') sendEvent('nav:command', 'back');
+    else if (cmd === 'browser-forward') sendEvent('nav:command', 'forward');
   });
   win.on('closed', () => {
     win = null;

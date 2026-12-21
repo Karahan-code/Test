@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, Modal } from './ui';
-import { IconBulb, IconCheck, IconClock, IconFile, IconFolder, IconShuffle } from './Icons';
+import { IconBulb, IconCheck, IconClock, IconFile, IconShuffle } from './Icons';
+import { FolderIcon } from './FolderIcons';
 import { playClick } from '../sound';
 import { EXAM_PRESETS, getExamPreset } from '../presets';
 import {
   DEFAULT_FOLDER_COLOR,
   getDescendantFolderIds,
+  getFolderIconColor,
   isQuestionValid,
   shuffleArray,
   shuffleQuestionOptions,
@@ -18,17 +20,20 @@ import {
  * customize question count, question/option shuffling (with exact answer & explanation remapping),
  * mistake prioritization, and Study vs Exam mode.
  */
-export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
+export function MixExamModal({ initialFolderId = null, initialTestIds = null, onStart, onClose }) {
   const { db, c, t, lang, settings, actions, toast } = useApp();
 
-  // Compute initial selected test IDs based on folder scope
+  // Compute initial selected test IDs based on explicit selection or folder scope
   const initialSelected = useMemo(() => {
+    if (Array.isArray(initialTestIds) && initialTestIds.length > 0) {
+      return new Set(initialTestIds);
+    }
     if (initialFolderId) {
       const desc = getDescendantFolderIds(db.folders, initialFolderId);
       return new Set(db.tests.filter((x) => x.folderId && desc.has(x.folderId)).map((x) => x.id));
     }
     return new Set(db.tests.map((x) => x.id));
-  }, [db.folders, db.tests, initialFolderId]);
+  }, [db.folders, db.tests, initialFolderId, initialTestIds]);
 
   const initPreset = getExamPreset(settings.examPreset || 'custom');
   const [selectedTestIds, setSelectedTestIds] = useState(initialSelected);
@@ -251,7 +256,7 @@ export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
                   const allOn = totalIn > 0 && checkedCount === totalIn;
                   const someOn = checkedCount > 0 && checkedCount < totalIn;
                   const label = row.type === 'unfiled' ? t('unfiled') : row.folder.name;
-                  const color = row.type === 'unfiled' ? undefined : row.folder.color || DEFAULT_FOLDER_COLOR;
+                  const color = row.type === 'unfiled' ? undefined : getFolderIconColor(row.folder);
 
                   return (
                     <button
@@ -264,7 +269,7 @@ export function MixExamModal({ initialFolderId = null, onStart, onClose }) {
                     >
                       <CheckBox checked={allOn} indeterminate={someOn} />
                       <span style={color ? { color } : undefined} className={color ? 'flex flex-none' : `flex flex-none ${c.sub}`}>
-                        <IconFolder size={15} />
+                        <FolderIcon icon={row.type === 'unfiled' ? 'folder' : row.folder.icon} size={15} />
                       </span>
                       <span className="min-w-0 flex-1 truncate">{label}</span>
                       <span className={`text-[11px] font-normal ${c.sub}`}>{totalIn}</span>

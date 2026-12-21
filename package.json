@@ -1,7 +1,7 @@
 {
   "name": "test-quiz-app",
   "productName": "Test",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Test - turn PDFs into interactive quizzes and exams",
   "author": "Onur",
   "license": "MIT",

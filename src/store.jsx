@@ -8,7 +8,7 @@ import { canMoveFolder, DEFAULT_FOLDER_COLOR, getDescendantFolderIds, LETTERS, u
 const api = typeof window !== 'undefined' ? window.api : undefined;
 
 const fallbackDb = () => ({
-  version: 5,
+  version: 6,
   folders: [],
   tests: [],
   questionStats: {},
@@ -38,10 +38,16 @@ const fallbackDb = () => ({
     parseMode: 'local',
     maxScore: 100,
     penaltyRule: 4,
+    targetScore: 50,
+    dailyGoal: 50,
+    examCountdown: { title: '', date: '' },
+    showGoalStrip: true,
     viewMode: 'cards',
     sortBy: 'name',
     sortDir: 'asc',
     sidebarCollapsed: false,
+    sidebarWidth: 260,
+    expandedFolderIds: [],
   },
 });
 
@@ -70,7 +76,7 @@ const bridge = api || {
   },
   saveDb: async (db) => localStorage.setItem('test-db', JSON.stringify(db)),
   getDataPath: async () => 'localStorage (browser preview)',
-  getAppVersion: async () => '1.6.0',
+  getAppVersion: async () => '1.7.0',
   openDataFolder: async () => {},
   openExternal: async (url) => window.open(url, '_blank', 'noopener'),
   setWindowTheme: async () => {},
@@ -84,8 +90,9 @@ const bridge = api || {
   checkForUpdates: async () => ({ ok: false, error: 'Electron required' }),
   downloadUpdate: async () => ({ ok: false, error: 'Electron required' }),
   installUpdate: async () => ({ ok: false }),
-  getUpdateInfo: async () => ({ isPortable: false, isPackaged: false, version: '1.6.0' }),
+  getUpdateInfo: async () => ({ isPortable: false, isPackaged: false, version: '1.7.0' }),
   onUpdateStatus: () => () => {},
+  onNavCommand: () => () => {},
   saveTestPackFile: async ({ defaultName, content }) => {
     try {
       const blob = new Blob([content], { type: 'application/json' });
@@ -200,6 +207,8 @@ export function AppProvider({ children }) {
             name: name.trim(),
             parentId: opts.parentId || null,
             color: opts.color || DEFAULT_FOLDER_COLOR,
+            icon: opts.icon || 'folder',
+            iconColor: opts.iconColor || '',
             createdAt: new Date().toISOString(),
           });
           return d;
@@ -216,6 +225,30 @@ export function AppProvider({ children }) {
         mutate((d) => {
           const f = d.folders.find((x) => x.id === id);
           if (f) f.color = color || DEFAULT_FOLDER_COLOR;
+          return d;
+        }),
+      updateFolderAppearance: (id, { color, icon, iconColor } = {}) =>
+        mutate((d) => {
+          const f = d.folders.find((x) => x.id === id);
+          if (!f) return d;
+          if (typeof color === 'string' && color) f.color = color;
+          if (typeof icon === 'string' && icon) f.icon = icon;
+          if (typeof iconColor === 'string') f.iconColor = iconColor;
+          return d;
+        }),
+      toggleFolderExpanded: (id) =>
+        mutate((d) => {
+          const cur = Array.isArray(d.settings.expandedFolderIds) ? d.settings.expandedFolderIds : [];
+          if (cur.includes(id)) {
+            d.settings.expandedFolderIds = cur.filter((x) => x !== id);
+          } else {
+            d.settings.expandedFolderIds = [...cur, id];
+          }
+          return d;
+        }),
+      setExpandedFolderIds: (ids) =>
+        mutate((d) => {
+          d.settings.expandedFolderIds = [...new Set((ids || []).map(String))];
           return d;
         }),
       moveFolder: (id, targetParentId) =>
@@ -279,6 +312,14 @@ export function AppProvider({ children }) {
           if (x) x.folderId = folderId || null;
           return d;
         }),
+      moveTests: (ids, folderId) =>
+        mutate((d) => {
+          const set = new Set(ids || []);
+          for (const x of d.tests) {
+            if (set.has(x.id)) x.folderId = folderId || null;
+          }
+          return d;
+        }),
       deleteTest: (id) =>
         mutate((d) => {
           const doomed = d.tests.find((tt) => tt.id === id);
@@ -286,6 +327,17 @@ export function AppProvider({ children }) {
             for (const q of doomed.questions || []) delete d.questionStats[q.id];
           }
           d.tests = d.tests.filter((tt) => tt.id !== id);
+          return d;
+        }),
+      deleteTests: (ids) =>
+        mutate((d) => {
+          const set = new Set(ids || []);
+          for (const doomed of d.tests) {
+            if (set.has(doomed.id) && d.questionStats) {
+              for (const q of doomed.questions || []) delete d.questionStats[q.id];
+            }
+          }
+          d.tests = d.tests.filter((tt) => !set.has(tt.id));
           return d;
         }),
       updateQuestion: (testId, q) =>

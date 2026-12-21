@@ -19,7 +19,7 @@ const DEFAULT_AI_MODELS = () => ({
 });
 
 const DEFAULT_DB = () => ({
-  version: 5,
+  version: 6,
   folders: [],
   tests: [],
   questionStats: {},
@@ -43,10 +43,16 @@ const DEFAULT_DB = () => ({
     parseMode: 'local',
     maxScore: 100,
     penaltyRule: 4,
+    targetScore: 50,
+    dailyGoal: 50,
+    examCountdown: { title: '', date: '' },
+    showGoalStrip: true,
     viewMode: 'cards',
     sortBy: 'name',
     sortDir: 'asc',
     sidebarCollapsed: false,
+    sidebarWidth: 260,
+    expandedFolderIds: [],
   },
 });
 
@@ -103,6 +109,29 @@ async function load() {
           : 1.0,
       ttsReadOptions: rawSettings.ttsReadOptions !== false,
       ttsAutoReadNext: !!rawSettings.ttsAutoReadNext,
+      targetScore:
+        typeof rawSettings.targetScore === 'number' && Number.isFinite(rawSettings.targetScore) && rawSettings.targetScore > 0
+          ? rawSettings.targetScore
+          : 50,
+      dailyGoal:
+        typeof rawSettings.dailyGoal === 'number' && Number.isFinite(rawSettings.dailyGoal) && rawSettings.dailyGoal >= 1
+          ? Math.min(1000, Math.round(rawSettings.dailyGoal))
+          : 50,
+      examCountdown:
+        rawSettings.examCountdown && typeof rawSettings.examCountdown === 'object'
+          ? {
+              title: typeof rawSettings.examCountdown.title === 'string' ? rawSettings.examCountdown.title : '',
+              date: typeof rawSettings.examCountdown.date === 'string' ? rawSettings.examCountdown.date : '',
+            }
+          : { title: '', date: '' },
+      showGoalStrip: rawSettings.showGoalStrip !== false,
+      sidebarWidth:
+        typeof rawSettings.sidebarWidth === 'number' && Number.isFinite(rawSettings.sidebarWidth)
+          ? Math.max(220, Math.min(420, Math.round(rawSettings.sidebarWidth)))
+          : 260,
+      expandedFolderIds: Array.isArray(rawSettings.expandedFolderIds)
+        ? [...new Set(rawSettings.expandedFolderIds.map(String))]
+        : [],
       apiKeys: { ...DEFAULT_API_KEYS(), ...(rawSettings.apiKeys || {}) },
       aiModels: { ...DEFAULT_AI_MODELS(), ...(rawSettings.aiModels || {}) },
       ollamaBaseUrl: rawSettings.ollamaBaseUrl || 'http://localhost:11434',
@@ -133,13 +162,15 @@ async function load() {
     delete settings.apiKeysEnc;
     delete settings.aiModel;
 
-    // Seamless v3-v5 migration: normalize nested folder fields (parentId, color, createdAt)
+    // Seamless v3-v6 migration: normalize nested folder fields (parentId, color, icon, iconColor, createdAt)
     const rawFolders = Array.isArray(raw.folders) ? raw.folders : [];
     const folderIds = new Set(rawFolders.map((f) => f.id));
     const folders = rawFolders.map((f) => ({
       ...f,
       parentId: f.parentId && f.parentId !== f.id && folderIds.has(f.parentId) ? f.parentId : null,
       color: typeof f.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(f.color) ? f.color : '#4285F4',
+      icon: typeof f.icon === 'string' && f.icon.trim() ? f.icon.trim() : 'folder',
+      iconColor: typeof f.iconColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(f.iconColor) ? f.iconColor : '',
       createdAt: f.createdAt || new Date().toISOString(),
     }));
 
@@ -170,7 +201,7 @@ async function load() {
         : {};
     const mixAttempts = Array.isArray(raw.mixAttempts) ? raw.mixAttempts : [];
 
-    return { ...base, ...raw, version: 5, folders, tests, questionStats, mixAttempts, settings };
+    return { ...base, ...raw, version: 6, folders, tests, questionStats, mixAttempts, settings };
   } catch {
     return DEFAULT_DB();
   }

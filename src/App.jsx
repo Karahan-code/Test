@@ -26,7 +26,14 @@ import { ResultsView } from './views/ResultsView';
 import { SettingsView } from './views/SettingsView';
 import { QuestionBankView } from './views/QuestionBankView';
 import { StatisticsView } from './views/StatisticsView';
-import { buildFolderPack, buildFullBackupPack, buildTestPack, parseTestPack, safeFileSlug } from './testpack';
+import { buildFolderPack, buildFullBackupPack, buildMultiTestPack, buildTestPack, parseTestPack, safeFileSlug } from './testpack';
+import {
+  canGoBack,
+  canGoForward,
+  createInitialHistory,
+  pushHistory,
+  stepHistory,
+} from './navHistory';
 import { EXAM_PRESETS, getExamPreset } from './presets';
 import { playClick, playComplete } from './sound';
 import { fmt2, formatDateTime, formatDuration, getDescendantFolderIds, isQuestionValid } from './utils';
@@ -48,12 +55,60 @@ export default function App() {
   const [modal, setModal] = useState(null);
   const [updateStatus, setUpdateStatus] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [history, setHistory] = useState(() => createInitialHistory({ view: 'dashboard', scope: { type: 'all' } }));
 
-  const goDashboard = (sc) => {
+  const applyRouteEntry = useCallback((entry) => {
+    if (!entry) return;
     setQuizFocusMode(false);
-    if (sc) setScope(sc);
-    setView('dashboard');
+    if (entry.view === 'dashboard') {
+      setScope(entry.scope || { type: 'all' });
+      setView('dashboard');
+    } else if (entry.view === 'editor') {
+      setEditTestId(entry.editTestId || null);
+      setView('editor');
+    } else {
+      setView(entry.view);
+    }
+  }, []);
+
+  const navigateTo = useCallback(
+    (entry) => {
+      applyRouteEntry(entry);
+      setHistory((prev) => pushHistory(prev, entry));
+    },
+    [applyRouteEntry]
+  );
+
+  const goBack = useCallback(() => {
+    setHistory((prev) => {
+      const { state: next, entry } = stepHistory(prev, -1, db);
+      if (entry) applyRouteEntry(entry);
+      return next;
+    });
+  }, [db, applyRouteEntry]);
+
+  const goForward = useCallback(() => {
+    setHistory((prev) => {
+      const { state: next, entry } = stepHistory(prev, 1, db);
+      if (entry) applyRouteEntry(entry);
+      return next;
+    });
+  }, [db, applyRouteEntry]);
+
+  const nav = {
+    canBack: canGoBack(history, db),
+    canForward: canGoForward(history, db),
+    goBack,
+    goForward,
   };
+
+  const goDashboard = useCallback(
+    (sc) => {
+      const nextScope = sc || scope;
+      navigateTo({ view: 'dashboard', scope: nextScope });
+    },
+    [navigateTo, scope]
+  );
 
   const openImport = (job = null) => {
     setReviewJob(job);
@@ -61,18 +116,54 @@ export default function App() {
     setView('import');
   };
 
-  // Global Ctrl+K shortcut -> Global Search modal
+  // Global Ctrl+K (Search), Alt+ArrowLeft / Alt+ArrowRight (Back/Forward), and Mouse Side Buttons (3 / 4)
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         setGlobalSearchInit(search.trim());
         setGlobalSearchOpen((v) => !v);
+        return;
+      }
+      if (view === 'quiz' || view === 'flashcards') return;
+      if (document.querySelector('[data-modal]')) return;
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goBack();
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goForward();
+      }
+    };
+    const onMouseUp = (e) => {
+      if (view === 'quiz' || view === 'flashcards') return;
+      if (document.querySelector('[data-modal]')) return;
+      if (e.button === 3) {
+        e.preventDefault();
+        goBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        goForward();
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [search]);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [search, view, goBack, goForward]);
+
+  // Electron Windows mouse Back/Forward side-button app-command IPC
+  useEffect(() => {
+    if (typeof api.onNavCommand !== 'function') return;
+    return api.onNavCommand((dir) => {
+      if (view === 'quiz' || view === 'flashcards') return;
+      if (document.querySelector('[data-modal]')) return;
+      if (dir === 'back') goBack();
+      else if (dir === 'forward') goForward();
+    });
+  }, [api, view, goBack, goForward]);
 
   // Subscribe to GitHub auto-updater events from Electron main process
   useEffect(() => {
@@ -117,22 +208,31 @@ export default function App() {
   );
 
   const handleExportFullBackup = useCallback(async () => {
-    const ver = (await api.getAppVersion?.()) || '1.6.0';
+    const ver = (await api.getAppVersion?.()) || '1.7.0';
     const stamp = new Date().toISOString().slice(0, 10);
     await exportPackPayload(buildFullBackupPack(db, ver), `Test-Backup-${stamp}.testpack`);
   }, [api, db, exportPackPayload]);
 
   const handleExportTestPack = useCallback(
     async (test) => {
-      const ver = (await api.getAppVersion?.()) || '1.6.0';
+      const ver = (await api.getAppVersion?.()) || '1.7.0';
       await exportPackPayload(buildTestPack(test, db, ver), `${safeFileSlug(test.name)}.testpack`);
+    },
+    [api, db, exportPackPayload]
+  );
+
+  const handleExportMultiTestPack = useCallback(
+    async (tests) => {
+      const ver = (await api.getAppVersion?.()) || '1.7.0';
+      const stamp = new Date().toISOString().slice(0, 10);
+      await exportPackPayload(buildMultiTestPack(tests, db, ver), `Test-Selected-${tests.length}-${stamp}.testpack`);
     },
     [api, db, exportPackPayload]
   );
 
   const handleExportFolderPack = useCallback(
     async (folder) => {
-      const ver = (await api.getAppVersion?.()) || '1.6.0';
+      const ver = (await api.getAppVersion?.()) || '1.7.0';
       await exportPackPayload(buildFolderPack(folder.id, db, ver), `${safeFileSlug(folder.name)}.testpack`);
     },
     [api, db, exportPackPayload]
@@ -256,14 +356,28 @@ export default function App() {
 
   const onTestAction = (type, test, extra = {}) => {
     if (type === 'edit') {
-      setEditTestId(test.id);
-      setView('editor');
+      navigateTo({ view: 'editor', editTestId: test.id });
     } else if (type === 'enrich') {
       requestEnrich(test);
     } else if (type === 'exportPack') {
       handleExportTestPack(test);
     } else {
       setModal({ type, test, ...extra });
+    }
+  };
+
+  const onBulkAction = (type, ids, clearSelection) => {
+    if (!Array.isArray(ids) || !ids.length) return;
+    if (type === 'move') {
+      setModal({ type: 'bulkMove', ids, clearSelection });
+    } else if (type === 'mix') {
+      setModal({ type: 'mixExam', initialTestIds: ids });
+      clearSelection?.();
+    } else if (type === 'exportPack') {
+      const selected = db.tests.filter((x) => ids.includes(x.id));
+      if (selected.length) handleExportMultiTestPack(selected);
+    } else if (type === 'delete') {
+      setModal({ type: 'bulkDelete', ids, clearSelection });
     }
   };
 
@@ -318,8 +432,8 @@ export default function App() {
             }}
             onOpenQuestionInTest={openQuestionInTest}
             onImport={() => openImport(null)}
-            onSettings={() => setView('settings')}
-            onNavigate={(nextView) => setView(nextView)}
+            onSettings={() => navigateTo({ view: 'settings' })}
+            onNavigate={(nextView) => navigateTo({ view: nextView })}
             onOpenJobs={() => goDashboard({ type: 'all' })}
             onTestAction={onTestAction}
             onFolderAction={onFolderAction}
@@ -331,9 +445,11 @@ export default function App() {
               scope={scope}
               setScope={(sc) => goDashboard(sc)}
               search={search}
+              nav={nav}
               onReviewJob={(job) => openImport(job)}
               onTestAction={onTestAction}
               onFolderAction={onFolderAction}
+              onBulkAction={onBulkAction}
               onOpenMixExam={(folderId) => setModal({ type: 'mixExam', initialFolderId: folderId })}
               onImportPackDialog={(folderId) => handleImportPackDialog(folderId)}
               onDropTestPackFile={handleDropTestPackFile}
@@ -342,6 +458,7 @@ export default function App() {
           {view === 'starred' && (
             <QuestionBankView
               kind="starred"
+              nav={nav}
               onStartPractice={startSession}
               onStartFlashcards={startFlashcards}
             />
@@ -349,17 +466,23 @@ export default function App() {
           {view === 'mistakes' && (
             <QuestionBankView
               kind="mistakes"
+              nav={nav}
               onStartPractice={startSession}
               onStartFlashcards={startFlashcards}
             />
           )}
-          {view === 'stats' && <StatisticsView />}
+          {view === 'stats' && (
+            <StatisticsView
+              nav={nav}
+              onPracticeFolder={(folderId) => setModal({ type: 'mixExam', initialFolderId: folderId })}
+            />
+          )}
           {view === 'import' && (
             <ImportView
               key={importKey}
               reviewJob={reviewJob}
               defaultFolderId={scope.type === 'folder' ? scope.id : ''}
-              goSettings={() => setView('settings')}
+              goSettings={() => navigateTo({ view: 'settings' })}
               onCancel={() => goDashboard()}
               onQueued={(folderId) => goDashboard(folderId ? { type: 'folder', id: folderId } : { type: 'all' })}
               onDone={(_id, folderId) => {
@@ -368,9 +491,12 @@ export default function App() {
               }}
             />
           )}
-          {view === 'editor' && editTest && <TestEditorView key={editTest.id} test={editTest} onClose={() => goDashboard()} />}
+          {view === 'editor' && editTest && (
+            <TestEditorView key={editTest.id} test={editTest} nav={nav} onClose={() => goDashboard()} />
+          )}
           {view === 'settings' && (
             <SettingsView
+              nav={nav}
               onExportFullBackup={handleExportFullBackup}
               onImportBackup={() => handleImportPackDialog(null)}
               updateStatus={updateStatus}
@@ -507,6 +633,7 @@ export default function App() {
       {modal?.type === 'mixExam' && (
         <MixExamModal
           initialFolderId={modal.initialFolderId}
+          initialTestIds={modal.initialTestIds}
           onClose={() => setModal(null)}
           onStart={startSession}
         />
@@ -537,6 +664,34 @@ export default function App() {
           onMove={(targetFolderId) => actions.moveTest(modal.test.id, targetFolderId)}
         />
       )}
+      {modal?.type === 'bulkMove' && (
+        <HierarchicalMoveModal
+          itemType="tests"
+          count={modal.ids.length}
+          onClose={() => setModal(null)}
+          onMove={(targetFolderId) => {
+            actions.moveTests(modal.ids, targetFolderId);
+            const targetName = targetFolderId
+              ? db.folders.find((f) => f.id === targetFolderId)?.name || t('folders')
+              : t('unfiled');
+            toast(t('movedItemsToast', { n: modal.ids.length, target: targetName }));
+            modal.clearSelection?.();
+          }}
+        />
+      )}
+      {modal?.type === 'bulkDelete' && (
+        <ConfirmModal
+          title={t('deleteSelectedTitle')}
+          message={t('deleteSelectedMsg', { n: modal.ids.length })}
+          confirmLabel={t('delete')}
+          onClose={() => setModal(null)}
+          onConfirm={() => {
+            actions.deleteTests(modal.ids);
+            toast(t('deletedSelectedToast', { n: modal.ids.length }));
+            modal.clearSelection?.();
+          }}
+        />
+      )}
       {modal?.type === 'history' && <HistoryModal test={modal.test} onClose={() => setModal(null)} />}
       {modal?.type === 'delete' && (
         <ConfirmModal
@@ -553,8 +708,8 @@ export default function App() {
         <FolderCreateModal
           parentFolder={modal.parentFolder}
           onClose={() => setModal(null)}
-          onSubmit={({ name, parentId, color }) => {
-            const id = actions.addFolder(name, { parentId, color });
+          onSubmit={({ name, parentId, color, icon, iconColor }) => {
+            const id = actions.addFolder(name, { parentId, color, icon, iconColor });
             goDashboard({ type: 'folder', id });
           }}
         />
@@ -572,7 +727,7 @@ export default function App() {
         <FolderColorModal
           folder={modal.folder}
           onClose={() => setModal(null)}
-          onSelect={(color) => actions.setFolderColor(modal.folder.id, color)}
+          onSelect={(appearance) => actions.updateFolderAppearance(modal.folder.id, appearance)}
         />
       )}
       {modal?.type === 'moveFolder' && (

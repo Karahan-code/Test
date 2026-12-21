@@ -13,8 +13,31 @@ export const FOLDER_COLORS = [
   { hex: '#A855F7', nameEn: 'Purple', nameTr: 'Mor' },
   { hex: '#06B6D4', nameEn: 'Cyan', nameTr: 'Camgöbeği' },
   { hex: '#EC4899', nameEn: 'Pink', nameTr: 'Pembe' },
+  { hex: '#6366F1', nameEn: 'Indigo', nameTr: 'Çivit' },
+  { hex: '#14B8A6', nameEn: 'Teal', nameTr: 'Turkuaz' },
   { hex: '#64748B', nameEn: 'Slate', nameTr: 'Arduvaz' },
 ];
+
+/** Converts explicit #RRGGBB HEX string to rgba(r, g, b, alpha) — zero CSS variables. */
+export function hexToRgba(hex, alpha = 1) {
+  const clean = typeof hex === 'string' ? hex.trim() : '';
+  const m = clean.match(/^#([0-9A-Fa-f]{6})$/);
+  if (!m) return `rgba(66, 133, 244, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/** Returns the effective explicit HEX icon color for a folder (custom iconColor or matching folder color). */
+export function getFolderIconColor(folder) {
+  if (!folder) return DEFAULT_FOLDER_COLOR;
+  if (typeof folder.iconColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(folder.iconColor)) {
+    return folder.iconColor;
+  }
+  return folder.color || DEFAULT_FOLDER_COLOR;
+}
 
 /** Returns ordered ancestor chain [root, ..., target] for breadcrumb navigation. */
 export function getFolderAncestors(folders, folderId) {
@@ -58,6 +81,77 @@ export function canMoveFolder(folders, folderId, targetParentId) {
 export function countSubtreeTests(folders, tests, folderId) {
   const ids = getDescendantFolderIds(folders, folderId);
   return tests.filter((t) => t.folderId && ids.has(t.folderId)).length;
+}
+
+/** Recursively computes solved test count, progress percentage, and average latest score for a folder. */
+export function getFolderProgressStats(folders, tests, folderId, defaultMaxScore = 100) {
+  const ids = getDescendantFolderIds(folders, folderId);
+  const subTests = tests.filter((t) => t.folderId && ids.has(t.folderId));
+  const totalTests = subTests.length;
+  let solvedTests = 0;
+  let pctSum = 0;
+
+  for (const tst of subTests) {
+    const atts = Array.isArray(tst.attempts) ? tst.attempts : [];
+    const full = atts.filter((a) => a.kind !== 'retry');
+    const list = full.length ? full : atts;
+    const latest = list.length ? list[list.length - 1] : null;
+    if (latest) {
+      solvedTests++;
+      const max = Number(latest.maxScore) > 0 ? Number(latest.maxScore) : 100;
+      pctSum += Math.max(0, Math.min(1, (Number(latest.score) || 0) / max));
+    }
+  }
+
+  const progressPct = totalTests > 0 ? (solvedTests / totalTests) * 100 : 0;
+  const avgPct = solvedTests > 0 ? (pctSum / solvedTests) * 100 : null;
+  const avgScore = avgPct !== null ? (avgPct / 100) * (Number(defaultMaxScore) > 0 ? Number(defaultMaxScore) : 100) : null;
+  return { totalTests, solvedTests, progressPct, avgPct, avgScore };
+}
+
+/** Returns full ancestor breadcrumb path and root folder styling metadata for a folderId. */
+export function getFolderFullPath(folders, folderId) {
+  if (!folderId) return null;
+  const ancestors = getFolderAncestors(folders, folderId);
+  if (!ancestors.length) return null;
+  const root = ancestors[0];
+  const leaf = ancestors[ancestors.length - 1];
+  return {
+    ancestors,
+    path: ancestors.map((a) => a.name).join(' › '),
+    rootColor: root.color || DEFAULT_FOLDER_COLOR,
+    rootIcon: root.icon || 'folder',
+    rootIconColor: getFolderIconColor(root),
+    leafColor: leaf.color || DEFAULT_FOLDER_COLOR,
+    leafIcon: leaf.icon || 'folder',
+    leafIconColor: getFolderIconColor(leaf),
+  };
+}
+
+/** Local YYYY-MM-DD key helper. */
+export function toLocalDateKey(input) {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Counts total questions answered (correct + wrong) today in local time across tests & mix attempts. */
+export function computeTodaySolvedCount(tests, mixAttempts = []) {
+  const today = toLocalDateKey(new Date());
+  let count = 0;
+  for (const tst of tests || []) {
+    for (const a of tst.attempts || []) {
+      if (toLocalDateKey(a.date) === today) {
+        count += (Number(a.correct) || 0) + (Number(a.wrong) || 0);
+      }
+    }
+  }
+  for (const a of mixAttempts || []) {
+    if (toLocalDateKey(a.date) === today) {
+      count += (Number(a.correct) || 0) + (Number(a.wrong) || 0);
+    }
+  }
+  return count;
 }
 
 /** Computes hint & explanation coverage for a saved test ("Hints ready" / "Hints · 12/20"). */

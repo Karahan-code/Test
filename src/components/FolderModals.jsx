@@ -1,37 +1,106 @@
 import { useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, Modal } from './ui';
-import { IconCheck, IconFolder, IconHome, IconSparkles } from './Icons';
+import { IconCheck, IconHome, IconSparkles } from './Icons';
+import { FOLDER_ICONS, FolderIcon } from './FolderIcons';
+import { playClick } from '../sound';
 import {
   canMoveFolder,
   DEFAULT_FOLDER_COLOR,
   FOLDER_COLORS,
   getDescendantFolderIds,
+  getFolderIconColor,
+  hexToRgba,
 } from '../utils';
 
-/** 8-color explicit HEX swatch picker (no CSS variables). */
-export function ColorSwatches({ value, onChange }) {
-  const { lang, themeName } = useApp();
+/** 10-color explicit HEX swatch picker + optional custom HEX color picker (no CSS variables). */
+export function ColorSwatches({ value, onChange, allowCustom = true }) {
+  const { c, lang, themeName } = useApp();
+  const safeVal = /^#[0-9A-Fa-f]{6}$/.test(value || '') ? value : DEFAULT_FOLDER_COLOR;
   const activeRing =
     themeName === 'dark'
       ? 'ring-2 ring-[#FFFFFF] ring-offset-2 ring-offset-[#1E1F22]'
       : 'ring-2 ring-[#202124] ring-offset-2 ring-offset-[#FFFFFF]';
+  const isCustom = !FOLDER_COLORS.some((col) => col.hex.toLowerCase() === safeVal.toLowerCase());
+
   return (
-    <div className="flex flex-wrap gap-2.5">
+    <div className="flex flex-wrap items-center gap-2">
       {FOLDER_COLORS.map((col) => {
-        const active = (value || DEFAULT_FOLDER_COLOR).toLowerCase() === col.hex.toLowerCase();
+        const active = safeVal.toLowerCase() === col.hex.toLowerCase();
         return (
           <button
             key={col.hex}
             type="button"
             title={lang === 'tr' ? col.nameTr : col.nameEn}
-            onClick={() => onChange(col.hex)}
+            onClick={() => {
+              playClick();
+              onChange(col.hex);
+            }}
             style={{ backgroundColor: col.hex }}
-            className={`flex h-8 w-8 items-center justify-center rounded-full transition-transform hover:scale-110 ${
+            className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform hover:scale-110 ${
               active ? activeRing : ''
             }`}
           >
-            {active && <IconCheck size={15} className="text-[#FFFFFF]" />}
+            {active && <IconCheck size={14} className="text-[#FFFFFF]" />}
+          </button>
+        );
+      })}
+      {allowCustom && (
+        <label
+          title={lang === 'tr' ? 'Özel HEX rengi seç' : 'Pick custom HEX color'}
+          className={`relative flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold ${
+            isCustom ? c.selectedBox : `${c.border} ${c.bg}`
+          } ${c.text}`}
+        >
+          <span
+            style={{ backgroundColor: safeVal }}
+            className="h-3.5 w-3.5 rounded-full border border-[#00000033]"
+          />
+          <span className="font-mono uppercase">{safeVal}</span>
+          <input
+            type="color"
+            value={safeVal}
+            onChange={(e) => onChange(e.target.value.toUpperCase())}
+            className="absolute inset-0 cursor-pointer opacity-0"
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+/** Curated 24-icon grid selector for folders. */
+export function FolderIconPicker({ value, iconColor, accentColor, onChange }) {
+  const { c, lang } = useApp();
+  const activeId = value || 'folder';
+
+  return (
+    <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-8">
+      {FOLDER_ICONS.map((ic) => {
+        const active = activeId === ic.id;
+        return (
+          <button
+            key={ic.id}
+            type="button"
+            title={lang === 'tr' ? ic.labelTr : ic.labelEn}
+            onClick={() => {
+              playClick();
+              onChange(ic.id);
+            }}
+            style={
+              active
+                ? {
+                    borderColor: accentColor,
+                    backgroundColor: hexToRgba(accentColor, 0.16),
+                    color: iconColor,
+                  }
+                : undefined
+            }
+            className={`flex h-10 items-center justify-center rounded-xl border transition-all duration-150 ${
+              active ? 'scale-105 shadow-sm' : `${c.border} ${c.bg} ${c.sub} ${c.cardHover}`
+            }`}
+          >
+            <FolderIcon icon={ic.id} size={18} />
           </button>
         );
       })}
@@ -39,21 +108,114 @@ export function ColorSwatches({ value, onChange }) {
   );
 }
 
-/** Modal to create a root folder or subfolder with name + color picker. */
+/** Shared preview + icon + dual color editor block used in Create & Customize modals. */
+function FolderAppearanceFields({
+  namePreview,
+  color,
+  setColor,
+  icon,
+  setIcon,
+  matchIconColor,
+  setMatchIconColor,
+  customIconColor,
+  setCustomIconColor,
+}) {
+  const { c, t } = useApp();
+  const effectiveIconColor = matchIconColor ? color : customIconColor || color;
+
+  return (
+    <div className="space-y-4">
+      {/* Live mini preview card matching Dashboard folder card styling */}
+      <div
+        style={{
+          borderTopWidth: 2,
+          borderTopColor: color,
+          borderColor: hexToRgba(color, 0.45),
+          boxShadow: `0 6px 20px ${hexToRgba(color, 0.16)}`,
+        }}
+        className={`flex items-center gap-3 rounded-2xl border p-3.5 ${c.bg}`}
+      >
+        <div
+          style={{ backgroundColor: hexToRgba(color, 0.15), color: effectiveIconColor }}
+          className="flex h-10 w-10 flex-none items-center justify-center rounded-xl"
+        >
+          <FolderIcon icon={icon} size={20} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className={`truncate text-sm font-semibold ${c.text}`}>{namePreview || t('folderName')}</div>
+          <div className={`text-[11px] ${c.sub}`}>{t('folderPreviewHint')}</div>
+        </div>
+      </div>
+
+      {/* 24 Curated Icons */}
+      <div>
+        <label className={`mb-2 block text-xs font-medium ${c.sub}`}>{t('folderIconLabel')}</label>
+        <FolderIconPicker
+          value={icon}
+          iconColor={effectiveIconColor}
+          accentColor={color}
+          onChange={setIcon}
+        />
+      </div>
+
+      {/* Folder Accent Color */}
+      <div>
+        <label className={`mb-2 block text-xs font-medium ${c.sub}`}>{t('folderColor')}</label>
+        <ColorSwatches value={color} onChange={setColor} />
+      </div>
+
+      {/* Icon Color (Match Folder Color toggle or independent HEX color) */}
+      <div className={`rounded-xl border p-3 ${c.border} ${c.bg}`}>
+        <div className="flex items-center justify-between gap-3">
+          <span className={`text-xs font-medium ${c.text}`}>{t('iconColorLabel')}</span>
+          <label className={`inline-flex cursor-pointer items-center gap-2 text-xs ${c.sub}`}>
+            <input
+              type="checkbox"
+              checked={matchIconColor}
+              onChange={(e) => {
+                playClick();
+                setMatchIconColor(e.target.checked);
+              }}
+              className="h-3.5 w-3.5 accent-[#4285F4]"
+            />
+            <span>{t('matchFolderColor')}</span>
+          </label>
+        </div>
+        {!matchIconColor && (
+          <div className="mt-3">
+            <ColorSwatches value={customIconColor} onChange={setCustomIconColor} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Modal to create a root folder or subfolder with name, 24-icon picker, and dual color controls. */
 export function FolderCreateModal({ parentFolder, onSubmit, onClose }) {
   const { c, t } = useApp();
   const [name, setName] = useState('');
   const [color, setColor] = useState(parentFolder?.color || DEFAULT_FOLDER_COLOR);
+  const [icon, setIcon] = useState(parentFolder?.icon || 'folder');
+  const [matchIconColor, setMatchIconColor] = useState(!parentFolder?.iconColor);
+  const [customIconColor, setCustomIconColor] = useState(parentFolder?.iconColor || parentFolder?.color || DEFAULT_FOLDER_COLOR);
 
   const submit = () => {
     if (!name.trim()) return;
-    onSubmit({ name: name.trim(), parentId: parentFolder?.id || null, color });
+    onSubmit({
+      name: name.trim(),
+      parentId: parentFolder?.id || null,
+      color,
+      icon,
+      iconColor: matchIconColor ? '' : customIconColor,
+    });
     onClose();
   };
 
   return (
     <Modal
       title={parentFolder ? `${t('newSubfolder')} · ${parentFolder.name}` : t('newFolder')}
+      width="max-w-lg"
       onClose={onClose}
       footer={
         <>
@@ -77,22 +239,34 @@ export function FolderCreateModal({ parentFolder, onSubmit, onClose }) {
             className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none ${c.input}`}
           />
         </div>
-        <div>
-          <label className={`mb-2 block text-xs font-medium ${c.sub}`}>{t('folderColor')}</label>
-          <ColorSwatches value={color} onChange={setColor} />
-        </div>
+        <FolderAppearanceFields
+          namePreview={name}
+          color={color}
+          setColor={setColor}
+          icon={icon}
+          setIcon={setIcon}
+          matchIconColor={matchIconColor}
+          setMatchIconColor={setMatchIconColor}
+          customIconColor={customIconColor}
+          setCustomIconColor={setCustomIconColor}
+        />
       </div>
     </Modal>
   );
 }
 
-/** Modal to change an existing folder's HEX color. */
+/** Modal to customize an existing folder's icon, folder accent color, and icon color. */
 export function FolderColorModal({ folder, onSelect, onClose }) {
-  const { c, t } = useApp();
+  const { t } = useApp();
   const [color, setColor] = useState(folder.color || DEFAULT_FOLDER_COLOR);
+  const [icon, setIcon] = useState(folder.icon || 'folder');
+  const [matchIconColor, setMatchIconColor] = useState(!folder.iconColor);
+  const [customIconColor, setCustomIconColor] = useState(getFolderIconColor(folder));
+
   return (
     <Modal
-      title={`${t('changeColor')} · ${folder.name}`}
+      title={`${t('customizeFolder')} · ${folder.name}`}
+      width="max-w-lg"
       onClose={onClose}
       footer={
         <>
@@ -101,7 +275,11 @@ export function FolderColorModal({ folder, onSelect, onClose }) {
           </Btn>
           <Btn
             onClick={() => {
-              onSelect(color);
+              onSelect({
+                color,
+                icon,
+                iconColor: matchIconColor ? '' : customIconColor,
+              });
               onClose();
             }}
           >
@@ -110,24 +288,27 @@ export function FolderColorModal({ folder, onSelect, onClose }) {
         </>
       }
     >
-      <div className="space-y-3">
-        <div className="flex items-center gap-2.5">
-          <span style={{ color }}>
-            <IconFolder size={22} />
-          </span>
-          <span className={`text-sm font-semibold ${c.text}`}>{folder.name}</span>
-        </div>
-        <ColorSwatches value={color} onChange={setColor} />
-      </div>
+      <FolderAppearanceFields
+        namePreview={folder.name}
+        color={color}
+        setColor={setColor}
+        icon={icon}
+        setIcon={setIcon}
+        matchIconColor={matchIconColor}
+        setMatchIconColor={setMatchIconColor}
+        customIconColor={customIconColor}
+        setCustomIconColor={setCustomIconColor}
+      />
     </Modal>
   );
 }
 
-/** Hierarchical tree picker to move a test OR a folder (blocks circular folder moves). */
-export function HierarchicalMoveModal({ itemType, item, onMove, onClose }) {
+/** Hierarchical tree picker to move a test, multiple tests, OR a folder (blocks circular folder moves). */
+export function HierarchicalMoveModal({ itemType, item, count = 1, onMove, onClose }) {
   const { db, c, t } = useApp();
   const isFolder = itemType === 'folder';
-  const currentParentId = isFolder ? item.parentId || null : item.folderId || null;
+  const isBulkTests = itemType === 'tests';
+  const currentParentId = isBulkTests ? '__bulk' : isFolder ? item.parentId || null : item.folderId || null;
 
   // Flatten folder tree in DFS order with depth for indentation
   const flatTree = [];
@@ -143,8 +324,12 @@ export function HierarchicalMoveModal({ itemType, item, onMove, onClose }) {
   };
   walk(null, 0);
 
+  const title = isBulkTests
+    ? `${t('moveToFolder')} · ${t('selectedCount', { n: count })}`
+    : `${isFolder ? t('moveFolder') : t('moveToFolder')} · ${item.name}`;
+
   return (
-    <Modal title={`${isFolder ? t('moveFolder') : t('moveToFolder')} · ${item.name}`} onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <div className="max-h-[55vh] space-y-1.5 overflow-y-auto pr-1">
         <button
           type="button"
@@ -178,8 +363,8 @@ export function HierarchicalMoveModal({ itemType, item, onMove, onClose }) {
                 current ? c.selectedBox : `${c.border} ${c.cardHover}`
               } ${c.text}`}
             >
-              <span style={{ color: folder.color || DEFAULT_FOLDER_COLOR }} className="flex flex-none">
-                <IconFolder size={16} />
+              <span style={{ color: getFolderIconColor(folder) }} className="flex flex-none">
+                <FolderIcon icon={folder.icon} size={16} />
               </span>
               <span className="flex-1 truncate">{folder.name}</span>
               {current && <IconCheck size={15} className={c.primaryText} />}

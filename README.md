@@ -12,13 +12,15 @@ Akıllı AI Modu (Opsiyonel): Kendi Google Gemini veya OpenAI API anahtarınız�
 
 Önizleme ve Düzenleme: İçe aktarılan her soruyu, şıkkı, doğru cevabı ve açıklamayı kaydetmeden önce veya sonra düzenleyebilirsiniz.
 
+<div align="center"> <img src="./build/shot4.png" />
+
     Klasörleme ve Test Yönetimi:
 
 Akordeon yapılı sol menü ile klasör oluşturma, yeniden adlandırma, silme ve test arama.
 
 Her test kartında en son alınan puan ve çözüm bilgisi.
 
-<div align="center"> <img src="./build/shot0.png" />
+<div align="center"> <img src="./build/shot3.png" />
 
     Çalışma ve Sınav Modu:
 
@@ -107,5 +109,6 @@ eklenecek v1.7.0
 2- Klasör hover animasyonu kutunun renginde olacak.
 3- Soldaki dropdown menüsü aniden açılıp kapanmayacak animasyonlu olacak.
 4- Soldaki dropdown menüsünde birden fazla klasörlerin içeriği açılabilecek ve açılışı animasyonlu olacak.
-
+5- Soldaki dropdown menüsünde klasörlere özel iconlar seçilebilecek ve iconların rengi değiştirilebilecek.
+6-İstatistikler seçeneğini geliştirmek ve grafiğini her açılışta animasyonlu hale getirmek
 -->

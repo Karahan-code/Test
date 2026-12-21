@@ -4,6 +4,7 @@ import { PROVIDERS, getProviderMeta } from '../aiProviders';
 import { EXAM_PRESETS, getExamPreset } from '../presets';
 import { getAvailableVoices, isTtsSupported, TTS_SPEEDS } from '../tts';
 import { Btn, ConfirmModal, TopControls } from '../components/ui';
+import { NavButtons } from '../components/NavButtons';
 import { ModelSelector } from '../components/ModelSelector';
 import { playClick } from '../sound';
 import { formatDateTime } from '../utils';
@@ -69,7 +70,7 @@ export function SettingsPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [liveModels, setLiveModels] = useState({});
   const [dataPath, setDataPath] = useState('');
-  const [appVersion, setAppVersion] = useState('1.6.0');
+  const [appVersion, setAppVersion] = useState('1.7.0');
   const [confirmClearKeys, setConfirmClearKeys] = useState(false);
   const [voices, setVoices] = useState(() => getAvailableVoices());
 
@@ -231,6 +232,28 @@ export function SettingsPanel({
               ]}
             />
           </div>
+        </div>
+
+        <div className={`border-t pt-4 ${c.border}`}>
+          <button
+            type="button"
+            onClick={() => {
+              playClick();
+              actions.setSettings({ showGoalStrip: settings.showGoalStrip === false });
+            }}
+            className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+              settings.showGoalStrip !== false ? c.selectedBox : `${c.border} ${c.bg}`
+            } ${c.text}`}
+          >
+            <span
+              className={`flex h-4 w-4 items-center justify-center rounded border ${
+                settings.showGoalStrip !== false ? `${c.primaryBg} border-transparent text-[#FFFFFF]` : c.border
+              }`}
+            >
+              {settings.showGoalStrip !== false && <IconCheck size={11} />}
+            </span>
+            {t('showGoalStripSetting')}
+          </button>
         </div>
       </Section>
 
@@ -562,6 +585,28 @@ export function SettingsPanel({
             ? t('formulaNotePenalty', { n: penaltyRule, max: maxScore })
             : t('formulaNoteNoPenalty', { max: maxScore })}
         </div>
+
+        {/* Target / Passing Score setting (synced with Statistics chart reference line) */}
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-t pt-4 ${c.border}`}>
+          <div>
+            <div className={`text-xs font-medium ${c.text}`}>{t('targetScoreLabel')}</div>
+            <div className={`text-xs ${c.sub}`}>{t('targetScoreDesc')}</div>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min="1"
+              max={maxScore}
+              value={settings.targetScore ?? 50}
+              onChange={(e) => {
+                const n = Math.max(1, Math.min(maxScore, Math.round(Number(e.target.value) || 50)));
+                actions.setSettings({ targetScore: n });
+              }}
+              className={`w-24 rounded-xl border px-3 py-1.5 text-sm font-semibold tabular-nums outline-none ${c.input}`}
+            />
+            <span className={`text-xs ${c.sub}`}>/ {maxScore}</span>
+          </div>
+        </div>
       </Section>
 
       {dataPath && (
@@ -720,7 +765,10 @@ export function SettingsView(props) {
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center justify-between px-8 pb-3 pt-5">
-        <h1 className={`text-2xl font-bold tracking-tight ${c.text}`}>{t('settings')}</h1>
+        <div className="flex items-center gap-3">
+          <NavButtons nav={props.nav} />
+          <h1 className={`text-2xl font-bold tracking-tight ${c.text}`}>{t('settings')}</h1>
+        </div>
         <TopControls />
       </header>
       <div className="flex-1 overflow-y-auto px-8 pb-10">

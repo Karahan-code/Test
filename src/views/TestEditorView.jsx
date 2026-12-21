@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, TopControls } from '../components/ui';
+import { NavButtons } from '../components/NavButtons';
 import { QuestionsEditor } from '../components/QuestionEditor';
 import { PdfCropModal } from '../components/PdfCropModal';
 import { IconArrowLeft } from '../components/Icons';
 import { cleanQuestion, isQuestionValid } from '../utils';
 
-export function TestEditorView({ test, onClose }) {
+export function TestEditorView({ test, nav, onClose }) {
   const { c, t, actions, toast } = useApp();
   const [name, setName] = useState(test.name);
   const [questions, setQuestions] = useState(test.questions);
@@ -36,9 +37,13 @@ export function TestEditorView({ test, onClose }) {
     <div className="flex h-full flex-col">
       <header className="flex items-center justify-between px-8 pb-3 pt-5">
         <div className="flex min-w-0 items-center gap-3">
-          <button onClick={onClose} className={`rounded-full p-2 ${c.ghostBtn}`} title={t('back')}>
-            <IconArrowLeft size={18} />
-          </button>
+          {nav ? (
+            <NavButtons nav={nav} />
+          ) : (
+            <button onClick={onClose} className={`rounded-full p-2 ${c.ghostBtn}`} title={t('back')}>
+              <IconArrowLeft size={18} />
+            </button>
+          )}
           <h1 className={`truncate text-2xl font-bold tracking-tight ${c.text}`}>{t('editQuestions')}</h1>
         </div>
         <TopControls />

@@ -149,7 +149,7 @@
       </div>
       <div class="title-row">
         <span class="title">Test</span>
-        <span class="badge" id="app-ver">v1.6.0</span>
+        <span class="badge" id="app-ver">v1.7.0</span>
       </div>
       <div class="track">
         <div class="bar"></div>
@@ -161,7 +161,7 @@
       if (params.get('theme') === 'light') {
         document.body.classList.add('light');
       }
-      const ver = params.get('version') || '1.6.0';
+      const ver = params.get('version') || '1.7.0';
       document.getElementById('app-ver').textContent = 'v' + ver;
       const lang = params.get('lang') === 'tr' ? 'tr' : 'en';
       document.getElementById('app-status').textContent = lang === 'tr' ? 'Yükleniyor…' : 'Loading…';

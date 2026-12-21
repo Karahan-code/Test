@@ -9,15 +9,15 @@ import {
   IconCheck,
   IconEye,
   IconFile,
-  IconFolder,
   IconNote,
   IconPlay,
   IconSearch,
   IconSparkles,
   IconX,
 } from './Icons';
+import { FolderIcon } from './FolderIcons';
 import { playClick } from '../sound';
-import { formatStemForDisplay } from '../utils';
+import { formatStemForDisplay, getFolderIconColor } from '../utils';
 import { runGlobalSearch } from '../search';
 
 function HighlightText({ snippet }) {
@@ -274,8 +274,8 @@ export function GlobalSearchModal({ initialQuery = '', onOpenFolder, onOpenTest,
                         }}
                         className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${c.border} ${c.bg} ${c.cardHover}`}
                       >
-                        <span style={{ color: item.color }} className="flex flex-none">
-                          <IconFolder size={17} />
+                        <span style={{ color: getFolderIconColor(item.folder) }} className="flex flex-none">
+                          <FolderIcon icon={item.folder.icon} size={17} />
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className={`block truncate text-sm font-semibold ${c.text}`}>{item.folder.name}</span>
