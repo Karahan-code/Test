@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Test — Çıkmış Sınav PDF'lerini Saniyeler İçinde Etkileşimli Teste Dönüştür</title>
+    <meta
+      name="description"
+      content="AÖF, KPSS, YKS ve üniversite sınav PDF'lerini saniyeler içinde etkileşimli masaüstü testlerine dönüştüren ücretsiz, çevrimdışı, açık kaynak Windows uygulaması. 4Y=1D net hesabı, ipuçları, açıklamalar ve animasyonlu istatistikler."
+    />
+    <meta name="theme-color" content="#131314" />
+    <link rel="icon" type="image/png" href="%BASE_URL%assets/icon.png" />
+    <link rel="apple-touch-icon" href="%BASE_URL%assets/icon.png" />
+
+    <!-- Open Graph / Social Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://karahan-code.github.io/Test/" />
+    <meta property="og:site_name" content="Test Desktop App" />
+    <meta property="og:title" content="Test — Sınav PDF'lerini Saniyeler İçinde Etkileşimli Teste Dönüştür" />
+    <meta
+      property="og:description"
+      content="Ücretsiz, reklamsız ve çevrimdışı Windows masaüstü uygulaması. Çift sütunlu Türkçe PDF desteği, 4Y=1D puanlama, şık eleme, kart modu ve canlı istatistikler."
+    />
+    <meta property="og:image" content="https://karahan-code.github.io/Test/assets/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Test — PDF-to-Quiz Desktop App for Windows" />
+    <meta
+      name="twitter:description"
+      content="Turn two-column exam PDFs into interactive quizzes in seconds. Free, open-source, offline-first Windows desktop app with 4W=1C scoring, hints & analytics."
+    />
+    <meta name="twitter:image" content="https://karahan-code.github.io/Test/assets/og-image.png" />
+
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('test-web-theme');
+          var isLight = saved === 'light';
+          document.documentElement.style.backgroundColor = isLight ? '#F8F9FA' : '#131314';
+          document.documentElement.className = isLight ? 'theme-light' : 'theme-dark';
+        } catch (e) {
+          document.documentElement.style.backgroundColor = '#131314';
+          document.documentElement.className = 'theme-dark';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
