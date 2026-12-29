@@ -11,6 +11,9 @@ import {
   IconFile,
   IconFolder,
   IconFolderPlus,
+  IconGlobe,
+  IconGraduationCap,
+  IconHelpCircle,
   IconHome,
   IconSearch,
   IconSettings,
@@ -70,6 +73,8 @@ export function Sidebar({
   onOpenGlobalSearch,
   onOpenQuestionInTest,
   onImport,
+  onOpenPortalBrowser,
+  onOpenShortcuts,
   onSettings,
   onNavigate,
   onTestAction,
@@ -255,7 +260,7 @@ export function Sidebar({
             <IconDots size={15} />
           </span>
         }
-        items={testMenuItems(test, t, onTestAction)}
+        items={testMenuItems(test, t, onTestAction, { hasInProgress: !!db.inProgressSessions?.[test.id] })}
       />
     </div>
   );
@@ -419,6 +424,16 @@ export function Sidebar({
             <IconBarChart size={18} />
           </RailBtn>
           <RailBtn
+            title={t('coursesNav')}
+            active={view === 'courses'}
+            onClick={() => {
+              playClick();
+              onNavigate?.('courses');
+            }}
+          >
+            <IconGraduationCap size={18} />
+          </RailBtn>
+          <RailBtn
             title={t('importPdf')}
             onClick={() => {
               playClick();
@@ -427,6 +442,17 @@ export function Sidebar({
           >
             <IconUpload size={18} />
           </RailBtn>
+          {onOpenPortalBrowser && (
+            <RailBtn
+              title={t('portalBrowserBtn')}
+              onClick={() => {
+                playClick();
+                onOpenPortalBrowser();
+              }}
+            >
+              <IconGlobe size={18} />
+            </RailBtn>
+          )}
           <div className="flex-1" />
           {(activeBgJobs > 0 || readyCount > 0) && (
             <RailBtn
@@ -452,6 +478,17 @@ export function Sidebar({
                   {activeBgJobs > 0 ? activeBgJobs : readyCount}
                 </span>
               </span>
+            </RailBtn>
+          )}
+          {onOpenShortcuts && (
+            <RailBtn
+              title={`${t('shortcutsTitle')} (?)`}
+              onClick={() => {
+                playClick();
+                onOpenShortcuts();
+              }}
+            >
+              <IconHelpCircle size={18} />
             </RailBtn>
           )}
           <RailBtn
@@ -504,15 +541,32 @@ export function Sidebar({
                 </button>
               )}
             </div>
-            <button
-              onClick={() => {
-                playClick();
-                onImport();
-              }}
-              className={`flex w-full items-center justify-center gap-2 rounded-xl py-2 text-sm font-medium ${c.primaryBtn}`}
-            >
-              <IconUpload size={16} /> {t('importPdf')}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  playClick();
+                  onImport();
+                }}
+                className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-sm font-medium ${c.primaryBtn}`}
+              >
+                <IconUpload size={15} className="flex-none" />
+                <span className="truncate">{t('importPdf')}</span>
+              </button>
+              {onOpenPortalBrowser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    onOpenPortalBrowser();
+                  }}
+                  title={t('portalBrowserBtn')}
+                  className={`flex flex-none items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold ${c.outlineBtn}`}
+                >
+                  <IconGlobe size={15} />
+                  <span className="hidden xl:inline">{t('portalBrowserShort')}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <nav className="flex-1 overflow-y-auto px-3 pb-3">
@@ -667,6 +721,19 @@ export function Sidebar({
                   >
                     <IconBarChart size={16} /> {t('statistics')}
                   </button>
+
+                  <button
+                    onClick={() => {
+                      playClick();
+                      onNavigate?.('courses');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                      view === 'courses' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
+                    }`}
+                  >
+                    <IconGraduationCap size={16} /> {t('coursesNav')}
+                    <span className={`ml-auto text-xs font-normal ${c.sub}`}>{(db.courses || []).length}</span>
+                  </button>
                 </div>
 
                 <div className="mb-1 mt-4 flex items-center justify-between px-3">
@@ -791,17 +858,32 @@ export function Sidebar({
                 </span>
               </button>
             )}
-            <button
-              onClick={() => {
-                playClick();
-                onSettings();
-              }}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                view === 'settings' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
-              }`}
-            >
-              <IconSettings size={16} /> {t('settings')}
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  playClick();
+                  onSettings();
+                }}
+                className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                  view === 'settings' ? `${c.sideActive} ${c.primaryText}` : `${c.sideHover} ${c.text}`
+                }`}
+              >
+                <IconSettings size={16} /> {t('settings')}
+              </button>
+              {onOpenShortcuts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    onOpenShortcuts();
+                  }}
+                  title={`${t('shortcutsTitle')} (?)`}
+                  className={`flex h-9 w-9 flex-none items-center justify-center rounded-lg transition-colors ${c.ghostBtn}`}
+                >
+                  <IconHelpCircle size={16} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

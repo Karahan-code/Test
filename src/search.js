@@ -2,7 +2,7 @@
  * Turkish-aware Global Search across Folders, Tests, and Question Content
  * (stems, option texts, hints, explanations, and personal user notes).
  */
-import { DEFAULT_FOLDER_COLOR, getFolderAncestors } from './utils.js';
+import { DEFAULT_FOLDER_COLOR, getFolderAncestors, stripInlineMarkup } from './utils.js';
 
 /** Turkish-aware lowercase normalization (İ->i, I->ı, Ş->ş, Ğ->ğ, Ü->ü, Ö->ö, Ç->ç). */
 export function trLower(str) {
@@ -29,7 +29,7 @@ export function foldTurkish(str) {
  * Returns { start, length } in the NFC-normalized original string, or null if not matched.
  */
 export function findMatchSpan(rawText, rawQuery) {
-  const src = String(rawText || '').normalize('NFC');
+  const src = stripInlineMarkup(rawText).normalize('NFC');
   const qRaw = String(rawQuery || '').trim();
   if (!src || !qRaw) return null;
 
@@ -48,7 +48,7 @@ export function findMatchSpan(rawText, rawQuery) {
 
 /** Extracts a concise snippet centered around the match span for search previews. */
 export function buildHighlightSnippet(rawText, rawQuery, maxLen = 150) {
-  const src = String(rawText || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const src = stripInlineMarkup(rawText).normalize('NFC').replace(/\s+/g, ' ').trim();
   const span = findMatchSpan(src, rawQuery);
   if (!span) {
     return {

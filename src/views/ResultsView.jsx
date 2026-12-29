@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, TopControls } from '../components/ui';
-import { IconCheck, IconChevron, IconRefresh, IconX, IconHome, IconPlay, IconBan, IconNote } from '../components/Icons';
+import { IconCheck, IconChevron, IconRefresh, IconX, IconHome, IconPlay, IconBan, IconNote, IconShare } from '../components/Icons';
 import { ImageLightbox } from '../components/ImageLightbox';
-import { fmt2, formatDuration, formatStemForDisplay } from '../utils';
+import { RichQuestionText } from '../components/RichQuestionText';
+import { ShareResultModal } from '../components/ShareResultModal';
+import { fmt2, formatDuration, formatStemForDisplay, getFolderFullPath } from '../utils';
 
 function Metric({ label, value, tone, big }) {
   const { c } = useApp();
@@ -18,10 +20,17 @@ function Metric({ label, value, tone, big }) {
 }
 
 export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
-  const { c, t, scoring } = useApp();
-  const { attempt, questions, testName } = result;
+  const { db, c, t, scoring } = useApp();
+  const { attempt, questions, testName, testId } = result;
   const [open, setOpen] = useState({});
   const [lightboxSrc, setLightboxSrc] = useState(null);
+  const [shareOpen, setShareOpen] = useState(false);
+
+  const folderPath = useMemo(() => {
+    const liveTest = testId ? db.tests.find((x) => x.id === testId) : null;
+    if (!liveTest?.folderId) return '';
+    return getFolderFullPath(db.folders, liveTest.folderId)?.path || '';
+  }, [db.tests, db.folders, testId]);
 
   const maxScore = attempt.maxScore ?? scoring.maxScore ?? 100;
   const penaltyRule = attempt.penaltyRule ?? scoring.penaltyRule ?? 4;
@@ -71,6 +80,9 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
             <Btn kind="outline" onClick={onRetake}>
               <IconPlay size={13} /> {t('retake')}
             </Btn>
+            <Btn kind="outline" onClick={() => setShareOpen(true)}>
+              <IconShare size={15} /> {t('shareResultBtn')}
+            </Btn>
             <Btn kind="outline" onClick={onDashboard}>
               <IconHome size={16} /> {t('toDashboard')}
             </Btn>
@@ -105,7 +117,7 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                           </span>
                         )}
                         <div className={`whitespace-pre-line text-sm font-semibold leading-relaxed ${c.text}`}>
-                          {i + 1}. {formatStemForDisplay(q.text)}
+                          {i + 1}. <RichQuestionText text={formatStemForDisplay(q.text)} />
                         </div>
                         <div className={`mt-1 text-xs ${c.sub}`}>
                           {t('yourAnswer')}: <b className={c.text}>{a || t('blankAnswer')}</b> · {t('correctAnswer')}:{' '}
@@ -133,7 +145,7 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
                             <div key={o.key} className={`rounded-xl border px-4 py-2.5 ${cls}`}>
                               <div className={`text-sm ${c.text}`}>
                                 <b className="mr-2">{o.key}</b>
-                                {o.text}
+                                <RichQuestionText text={o.text} />
                                 {right && <span className={`ml-2 text-xs font-bold ${c.correctText}`}>✓ {t('correctAnswer')}</span>}
                                 {mine && !right && <span className={`ml-2 text-xs font-bold ${c.wrongText}`}>✕ {t('yourAnswer')}</span>}
                               </div>
@@ -174,6 +186,7 @@ export function ResultsView({ result, onRetry, onRetake, onDashboard }) {
         </div>
       </div>
       {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
+      {shareOpen && <ShareResultModal result={result} folderPath={folderPath} onClose={() => setShareOpen(false)} />}
     </div>
   );
 }

@@ -79,31 +79,130 @@ const KNOWN_ACRONYMS = new Set([
 ]);
 
 // ---------------------------------------------------------------------------
-// Text normalization, itemized stem formatting & garbled-option detector
+// Inline Markup Stripping, Turkish Encoding Repair & Formatting
 // ---------------------------------------------------------------------------
 
-function normalizeItemStr(raw) {
-  return String(raw || '')
-    .normalize('NFC')
+/** Strips ONLY safe inline formatting tags (<u>, </u>, <b>, </b>) while keeping text intact. */
+function stripInlineMarkup(text) {
+  return String(text || '').replace(/<\/?(?:u|b)>/gi, '');
+}
+
+const DOUBLE_UTF8_TURKISH_PAIRS = [
+  ['Ä±', 'ı'],
+  ['Ä°', 'İ'],
+  ['ÅŸ', 'ş'],
+  ['Åž', 'Ş'],
+  ['ÄŸ', 'ğ'],
+  ['Äž', 'Ğ'],
+  ['Ã§', 'ç'],
+  ['Ã‡', 'Ç'],
+  ['Ã¶', 'ö'],
+  ['Ã–', 'Ö'],
+  ['Ã¼', 'ü'],
+  ['Ãœ', 'Ü'],
+  ['â€™', "'"],
+  ['â€˜', "'"],
+  ['â€œ', '“'],
+  ['â€\u009d', '”'],
+  ['â€“', '–'],
+  ['â€”', '—'],
+];
+
+const WIN1252_TO_WIN1254_MAP = {
+  ý: 'ı',
+  Ý: 'İ',
+  þ: 'ş',
+  Þ: 'Ş',
+  ð: 'ğ',
+  Ð: 'Ğ',
+};
+
+const COMBINING_TURKISH_PAIRS = [
+  [/g\u0306/g, 'ğ'],
+  [/G\u0306/g, 'Ğ'],
+  [/s[\u0327\u0326]/g, 'ş'],
+  [/S[\u0327\u0326]/g, 'Ş'],
+  [/c[\u0327\u0326]/g, 'ç'],
+  [/C[\u0327\u0326]/g, 'Ç'],
+  [/o\u0308/g, 'ö'],
+  [/O\u0308/g, 'Ö'],
+  [/u\u0308/g, 'ü'],
+  [/U\u0308/g, 'Ü'],
+  [/I\u0307/g, 'İ'],
+  [/i\u0307/g, 'i'],
+];
+
+const SUSPICIOUS_TURKISH_ENCODING_RE = /[ýÝþÞðÐ]|Ä[±°Ÿž]|Å[Ÿž]|Ã[§‡¶–¼œ]|\uFFFD/;
+
+/**
+ * Context-aware Turkish character hygiene & encoding repair:
+ *  1. Normalizes Unicode to NFC and folds explicit combining diacritics (g\u0306 -> ğ, s\u0326 -> ş, I\u0307 -> İ).
+ *  2. Fixes double-encoded UTF-8 mojibake (Ä± -> ı, ÅŸ -> ş, ÄŸ -> ğ, Ã§ -> ç, etc.).
+ *  3. Fixes Windows-1252/ISO-8859-1 <-> Windows-1254 swaps (ý/Ý/þ/Þ/ð/Ð -> ı/İ/ş/Ş/ğ/Ğ)
+ *     when Turkish cues or a Turkish PDF font (e.g., ArialTurkish) are detected.
+ */
+function repairTurkishGlyphs(input, { forceTurkish = false } = {}) {
+  if (!input) return '';
+  let s = String(input);
+
+  // Explicit combining-diacritic folding (covers comma-below s\u0326 and decomposed pairs)
+  for (const [re, rep] of COMBINING_TURKISH_PAIRS) {
+    s = s.replace(re, rep);
+  }
+  s = s.normalize('NFC');
+
+  // Double-encoded UTF-8 mojibake repair (unambiguous byte sequences)
+  if (/[ÄÅÃâ]/.test(s)) {
+    for (const [bad, good] of DOUBLE_UTF8_TURKISH_PAIRS) {
+      if (s.includes(bad)) s = s.split(bad).join(good);
+    }
+  }
+
+  // Context-aware Windows-1252 <-> Windows-1254 swap repair
+  if (/[ýÝþÞðÐ]/.test(s)) {
+    const hasTurkishCue =
+      forceTurkish ||
+      /[çğıişÇĞİŞ]/.test(s) ||
+      /\b(?:a[þş]a[ðğ][ýı]dakilerden|hangisidir|hangileri|do[ðğ]rudur|yanl[ýı][þş]t[ýı]r|yukar[ýı]daki|de[ðğ]ildir|cevap|soru|grubu|d[öo]nem|s[ýı]nav[ýı]|i[çc]erik|y[öo]netim)\b/i.test(s) ||
+      /(?:d[ýı]r|t[ýı]r|m[ýı][þş]|l[ýı]k|l[ýı][ðğ][ýı]|s[ýı]n[ýı]f|a[þş]a[ðğ][ýı]|y[ýı]l[ýı])\b/i.test(s) ||
+      /\bÝ[a-zçğıöşü]/.test(s);
+
+    if (hasTurkishCue) {
+      s = s.replace(/[ýÝþÞðÐ]/g, (ch) => WIN1252_TO_WIN1254_MAP[ch] || ch);
+    }
+  }
+
+  return s.normalize('NFC');
+}
+
+function hasSuspiciousTurkishEncoding(text) {
+  return SUSPICIOUS_TURKISH_ENCODING_RE.test(stripInlineMarkup(text));
+}
+
+function normalizeItemStr(raw, { forceTurkish = false } = {}) {
+  const cleaned = String(raw || '')
     .replace(/\u00a0/g, ' ')
     .replace(/[\u0000\u200b\ufeff]/g, '')
     .replace(PUA_BULLET_RE, '• ');
+  return repairTurkishGlyphs(cleaned, { forceTurkish });
 }
 
-function normalizeText(text) {
-  return String(text || '')
-    .normalize('NFC')
-    .replace(/\r\n?/g, '\n')
-    .replace(/\u00a0/g, ' ')
-    .replace(/[\u0000\u200b\ufeff]/g, '')
-    .replace(PUA_BULLET_RE, '• ')
+function normalizeText(text, { forceTurkish = false } = {}) {
+  return repairTurkishGlyphs(
+    String(text || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00a0/g, ' ')
+      .replace(/[\u0000\u200b\ufeff]/g, '')
+      .replace(PUA_BULLET_RE, '• '),
+    { forceTurkish }
+  )
     .split('\n')
     .filter((ln) => !isBoilerplateLine(ln))
     .join('\n');
 }
 
 function isBoilerplateLine(ln) {
-  const s = ln.trim();
+  const s = stripInlineMarkup(ln).trim();
   if (!s) return false;
   return BOILERPLATE_PATTERNS.some((re) => re.test(s));
 }
@@ -189,6 +288,9 @@ function formatQuestionStem(rawStem) {
   s = s.replace(new RegExp(`([.?!:”"])\\s+(${capTransition})`, 'g'), '$1\n\n$2');
   s = s.replace(new RegExp(`([.?!:”"])\\n(${capTransition})`, 'g'), '$1\n\n$2');
 
+  // Merge adjacent underline runs separated only by spaces (e.g., cross-line "<u>yer</u> <u>almaz</u>")
+  s = s.replace(/<\/u>([ \t]+)<u>/g, '$1');
+
   return s.replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -198,8 +300,11 @@ function formatQuestionStem(rawStem) {
  * while ignoring real acronyms (HTTPS, HTML, CSS, CMS, SQL, PHP, İYS, etc.) and Roman numerals.
  */
 function isGarbledText(text) {
-  const s = String(text || '').trim();
+  const s = stripInlineMarkup(text).trim();
   if (!s) return false;
+
+  // Unresolved Turkish encoding corruption (mojibake / Win1252-1254 / replacement char)
+  if (hasSuspiciousTurkishEncoding(s)) return true;
 
   // Embedded CID-shift ASCII punctuation inside uppercase words: e.g. KF^SFP, X^XYJR, K[Q
   if (/(?:^|\s)[A-Z]*[\^`\[\]\\][A-Z]+|(?:^|\s)[A-Z]+[\^`\[\]\\][A-Z]*/.test(s)) {
@@ -260,7 +365,187 @@ async function loadMupdf() {
 }
 
 /**
- * Extracts coordinate-aware text spans & image flags for every page using MuPDF WASM.
+ * Walks drawn vector paths on a MuPDF page (`strokePath` and `fillPath`) to extract
+ * thin horizontal underline segments in MuPDF top-down page coordinates (relative to page x0, y0).
+ * Excludes full-width dividers, table/box borders (paths with vertical-joined edges), and thick rules.
+ */
+function extractPageUnderlineSegments(page, mupdf) {
+  const [pageX0, pageY0, pageX1] = page.getBounds();
+  const pageWidth = pageX1 - pageX0;
+  const maxLen = Math.min(220, pageWidth * 0.48);
+  const segments = [];
+
+  const xform = (ctm, x, y) => [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
+
+  const collectPathSubpaths = (pathObj, ctm) => {
+    const subpaths = [];
+    let cur = null;
+    try {
+      pathObj.walk({
+        moveTo(x, y) {
+          const pt = xform(ctm, x, y);
+          cur = { pts: [pt], segs: [], hasCurve: false };
+          subpaths.push(cur);
+        },
+        lineTo(x, y) {
+          if (!cur) return;
+          const pt = xform(ctm, x, y);
+          const prev = cur.pts[cur.pts.length - 1];
+          cur.segs.push([prev[0], prev[1], pt[0], pt[1]]);
+          cur.pts.push(pt);
+        },
+        curveTo(x1, y1, x2, y2, x3, y3) {
+          if (!cur) return;
+          cur.hasCurve = true;
+          const pt = xform(ctm, x3, y3);
+          cur.pts.push(pt);
+        },
+        closePath() {
+          if (!cur || cur.pts.length < 2) return;
+          const first = cur.pts[0];
+          const last = cur.pts[cur.pts.length - 1];
+          if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 0.01) {
+            cur.segs.push([last[0], last[1], first[0], first[1]]);
+          }
+        },
+      });
+    } catch {
+      /* fallback handled by caller */
+    }
+    return subpaths;
+  };
+
+  let dev = null;
+  try {
+    dev = new mupdf.Device({
+      strokePath(pathObj, stroke, ctm) {
+        const lw = typeof stroke?.getLineWidth === 'function' ? Number(stroke.getLineWidth()) : 1;
+        // Effective scaled stroke thickness
+        const scaleY = Math.hypot(ctm[2], ctm[3]) || 1;
+        if (lw * scaleY > 2.5) return;
+
+        const subpaths = collectPathSubpaths(pathObj, ctm);
+        for (const sp of subpaths) {
+          if (sp.hasCurve || !sp.segs.length) continue;
+          const horiz = [];
+          const verts = [];
+          for (const [ax, ay, bx, by] of sp.segs) {
+            const dx = Math.abs(bx - ax);
+            const dy = Math.abs(by - ay);
+            if (dy <= 1.5 && dx >= 6 && dx <= maxLen) {
+              horiz.push({ x0: Math.min(ax, bx), x1: Math.max(ax, bx), y: (ay + by) / 2 });
+            } else if (dy > 2.5) {
+              verts.push([ax, ay, bx, by]);
+            }
+          }
+          // Reject horizontal segments that connect to a vertical edge (box/table border)
+          for (const h of horiz) {
+            const touchesVert = verts.some(
+              ([ax, ay, bx, by]) =>
+                (Math.hypot(ax - h.x0, ay - h.y) <= 3 ||
+                  Math.hypot(bx - h.x0, by - h.y) <= 3 ||
+                  Math.hypot(ax - h.x1, ay - h.y) <= 3 ||
+                  Math.hypot(bx - h.x1, by - h.y) <= 3)
+            );
+            if (!touchesVert) {
+              segments.push({ x0: h.x0 - pageX0, x1: h.x1 - pageX0, y: h.y - pageY0 });
+            }
+          }
+        }
+      },
+      fillPath(pathObj, _evenOdd, ctm) {
+        const subpaths = collectPathSubpaths(pathObj, ctm);
+        if (subpaths.length) {
+          for (const sp of subpaths) {
+            if (sp.hasCurve || sp.pts.length < 3) continue;
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+            for (const [px, py] of sp.pts) {
+              if (px < minX) minX = px;
+              if (px > maxX) maxX = px;
+              if (py < minY) minY = py;
+              if (py > maxY) maxY = py;
+            }
+            const w = maxX - minX;
+            const h = maxY - minY;
+            if (h > 0 && h <= 2.5 && w >= 6 && w <= maxLen) {
+              segments.push({ x0: minX - pageX0, x1: maxX - pageX0, y: (minY + maxY) / 2 - pageY0 });
+            }
+          }
+        } else {
+          // Fallback to path bounds if walk yielded nothing
+          try {
+            const b = pathObj.getBounds(null, ctm);
+            const w = b[2] - b[0];
+            const h = b[3] - b[1];
+            if (h > 0 && h <= 2.5 && w >= 6 && w <= maxLen) {
+              segments.push({ x0: b[0] - pageX0, x1: b[2] - pageX0, y: (b[1] + b[3]) / 2 - pageY0 });
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      },
+    });
+    page.run(dev, mupdf.Matrix.identity);
+  } catch {
+    return [];
+  } finally {
+    if (dev) {
+      try {
+        if (typeof dev.close === 'function') dev.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (typeof dev.destroy === 'function') dev.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Formats an array of `{ ch, ul }` span chars into a clean string wrapping contiguous
+ * underlined runs in `<u>...</u>` (bridging single spaces inside underlined phrases).
+ */
+function formatSpanCharsWithUnderlines(charEntries) {
+  if (!charEntries.length) return '';
+  if (!charEntries.some((e) => e.ul)) {
+    return charEntries.map((e) => e.ch).join('');
+  }
+  // Bridge single spaces sitting directly between two underlined characters
+  const flags = charEntries.map((e) => !!e.ul);
+  for (let i = 1; i < charEntries.length - 1; i++) {
+    if (!flags[i] && charEntries[i].ch === ' ' && flags[i - 1] && flags[i + 1]) {
+      flags[i] = true;
+    }
+  }
+  let out = '';
+  let inU = false;
+  for (let i = 0; i < charEntries.length; i++) {
+    const wantU = flags[i];
+    if (wantU && !inU) {
+      out += '<u>';
+      inU = true;
+    } else if (!wantU && inU) {
+      out += '</u>';
+      inU = false;
+    }
+    out += charEntries[i].ch;
+  }
+  if (inU) out += '</u>';
+  return out.replace(/<\/u>(\s+)<u>/g, '$1');
+}
+
+/**
+ * Extracts coordinate-aware text spans, vector underlines (`<u>...</u>`), & image flags
+ * for every page using MuPDF WASM.
  * Uses page.toStructuredText("preserve-whitespace,preserve-images") so each Form XObject's
  * /ToUnicode CMap is respected cleanly (fixes ArialTurkish CID-shift corruption).
  *
@@ -287,6 +572,7 @@ async function extractPdfPages(buffer, { signal, onProgress } = {}) {
         const [x0, y0, x1, y1] = page.getBounds();
         const pageWidth = x1 - x0;
         const pageHeight = y1 - y0;
+        const underlineSegments = extractPageUnderlineSegments(page, mupdf);
 
         st = page.toStructuredText('preserve-whitespace,preserve-images');
         const rawItems = [];
@@ -295,10 +581,25 @@ async function extractPdfPages(buffer, { signal, onProgress } = {}) {
         let lineRotated = false;
         let span = null;
 
+        const isCharUnderlined = (c, left, right, baselineTopY, fontSize) => {
+          if (!underlineSegments.length || !c || /\s/.test(c)) return false;
+          const cw = Math.max(0.5, right - left);
+          const maxDy = fontSize * 0.45;
+          for (let i = 0; i < underlineSegments.length; i++) {
+            const seg = underlineSegments[i];
+            const dy = seg.y - baselineTopY;
+            if (dy < 0 || dy > maxDy) continue;
+            const overlap = Math.min(right, seg.x1) - Math.max(left, seg.x0);
+            if (overlap / cw >= 0.55) return true;
+          }
+          return false;
+        };
+
         const flushSpan = () => {
           if (!span) return;
-          const str = normalizeItemStr(span.chars.join(''));
-          if (str.trim()) {
+          const joined = formatSpanCharsWithUnderlines(span.chars);
+          const str = normalizeItemStr(joined, { forceTurkish: span.turkishFont });
+          if (stripInlineMarkup(str).trim()) {
             const width = Math.max(1, span.maxX - span.minX);
             rawItems.push({
               str,
@@ -330,19 +631,23 @@ async function extractPdfPages(buffer, { signal, onProgress } = {}) {
             const fontSize = Number(size) > 0 ? Number(size) : 10;
             const left = Math.min(quad[0], quad[4]) - x0;
             const right = Math.max(quad[2], quad[6]) - x0;
-            const pdfY = pageHeight - (origin[1] - y0);
+            const baselineTopY = origin[1] - y0;
+            const pdfY = pageHeight - baselineTopY;
             const fontName = font?.getName?.() || '';
             const isBold = Boolean(font?.isBold?.() || /bold|black|heavy|demi/i.test(fontName));
+            const turkishFont = /turk|tur$/i.test(fontName);
+            const ul = !lineRotated && isCharUnderlined(c, left, right, baselineTopY, fontSize);
 
             if (!span) {
               span = {
-                chars: [c],
+                chars: [{ ch: c, ul }],
                 minX: left,
                 maxX: Math.max(right, left + fontSize * 0.25),
                 ySum: pdfY,
                 count: 1,
                 fontSize,
                 boldCount: isBold ? 1 : 0,
+                turkishFont,
                 rotated: lineRotated,
                 lastChar: c,
               };
@@ -357,13 +662,14 @@ async function extractPdfPages(buffer, { signal, onProgress } = {}) {
             if (bigGap || sizeJump || yJump) {
               flushSpan();
               span = {
-                chars: [c],
+                chars: [{ ch: c, ul }],
                 minX: left,
                 maxX: Math.max(right, left + fontSize * 0.25),
                 ySum: pdfY,
                 count: 1,
                 fontSize,
                 boldCount: isBold ? 1 : 0,
+                turkishFont,
                 rotated: lineRotated,
                 lastChar: c,
               };
@@ -372,14 +678,15 @@ async function extractPdfPages(buffer, { signal, onProgress } = {}) {
 
             // Insert space if there is a visible inter-word gap and neither side is already whitespace
             if (gap > Math.max(1.2, fontSize * 0.16) && !/\s/.test(span.lastChar) && !/\s/.test(c)) {
-              span.chars.push(' ');
+              span.chars.push({ ch: ' ', ul: false });
             }
-            span.chars.push(c);
+            span.chars.push({ ch: c, ul });
             span.minX = Math.min(span.minX, left);
             span.maxX = Math.max(span.maxX, right);
             span.ySum += pdfY;
             span.count++;
             if (isBold) span.boldCount++;
+            if (turkishFont) span.turkishFont = true;
             span.lastChar = c;
           },
           onImageBlock() {
@@ -476,7 +783,12 @@ function buildLines(items, yTol = 3) {
       minX,
       maxX,
       isBold: totalChars > 0 && boldChars / totalChars >= 0.65,
-      text: text.replace(/[ \t]{2,}/g, ' ').trim(),
+      text: repairTurkishGlyphs(
+        text
+          .replace(/<\/u>(\s+)<u>/g, '$1')
+          .replace(/[ \t]{2,}/g, ' ')
+          .trim()
+      ),
       items: ln.items,
     };
   });
@@ -1358,7 +1670,12 @@ function inspectQuestionIssues(q, { hasKey = false, expectedMinOptions = 4 } = {
   if (hasKey && (!q.correct || !opts.some((o) => o.key === q.correct))) {
     issues.push('missing_correct');
   }
-  if (q.possibleOcrError || isGarbledText(stem) || opts.some((o) => isGarbledText(o.text))) {
+  if (
+    q.possibleOcrError ||
+    isGarbledText(stem) ||
+    hasSuspiciousTurkishEncoding(stem) ||
+    opts.some((o) => isGarbledText(o.text) || hasSuspiciousTurkishEncoding(o.text))
+  ) {
     issues.push('garbled_text');
   }
   return issues;
@@ -1891,10 +2208,14 @@ module.exports = {
   parsePdfDocument,
   parseStructuredPages,
   extractPdfPages,
+  extractPageUnderlineSegments,
   parsePdfBuffer,
   parseText,
   extractAnswerKey,
   normalizeText,
+  repairTurkishGlyphs,
+  hasSuspiciousTurkishEncoding,
+  stripInlineMarkup,
   parseHorizontalAnswerTable,
   splitTwoColumns,
   buildLines,

@@ -4,6 +4,8 @@
  * fuzzy stem fallback, and multi-line Hint / General Explanation / A)-E) option explanations.
  */
 
+import { stripInlineMarkup } from './utils.js';
+
 const BLOCK_HEADER_RE =
   /^\s*(?:[#>*_\s]*)(?:(?:soru|question|q)\s*)?(\d{1,3})\s*(?:[.):]|-(?=\s+\S))\s*(?:\*{1,2})?\s*(.*)$/i;
 
@@ -28,7 +30,7 @@ function stripMdEdges(s) {
 
 function tokenize(s) {
   return new Set(
-    String(s || '')
+    stripInlineMarkup(s)
       .normalize('NFC')
       .toLowerCase()
       .replace(/[^a-z0-9çğıöşü\s]/gi, ' ')
@@ -264,9 +266,9 @@ QUESTIONS:
 
   const body = (questions || [])
     .map((q, idx) => {
-      const opts = (q.options || []).map((o) => `${o.key}) ${o.text}`).join('\n');
+      const opts = (q.options || []).map((o) => `${o.key}) ${stripInlineMarkup(o.text)}`).join('\n');
       const ans = q.correct ? (isTr ? `\nDoğru Cevap: ${q.correct}` : `\nCorrect Answer: ${q.correct}`) : '';
-      return `${idx + 1}. ${q.text}\n${opts}${ans}`;
+      return `${idx + 1}. ${stripInlineMarkup(q.text)}\n${opts}${ans}`;
     })
     .join('\n\n');
 
@@ -286,7 +288,7 @@ export function serializeHintsToText(questions = [], lang = 'tr') {
 
   return (questions || [])
     .map((q, idx) => {
-      const stemFirst = String(q.text || '')
+      const stemFirst = stripInlineMarkup(q.text)
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 140);

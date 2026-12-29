@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useApp } from '../i18n';
 import { LETTERS, blankQuestion, formatStemForDisplay } from '../utils';
 import { enrichWithAI } from '../ai';
@@ -6,11 +6,93 @@ import { Btn } from './ui';
 import { ImageLightbox } from './ImageLightbox';
 import { IconBan, IconCheck, IconCrop, IconFlag, IconImage, IconPlus, IconSparkles, IconTrash } from './Icons';
 
-function Field({ label, children }) {
+function toggleInlineTag(el, currentVal, tag, applyVal) {
+  const val = String(currentVal || '');
+  const openTag = `<${tag}>`;
+  const closeTag = `</${tag}>`;
+  if (!el) {
+    applyVal(`${val}${openTag}${closeTag}`);
+    return;
+  }
+  const start = el.selectionStart ?? val.length;
+  const end = el.selectionEnd ?? val.length;
+  const sel = val.slice(start, end);
+
+  let nextVal;
+  let nextStart;
+  let nextEnd;
+
+  // Case 1: selection itself starts with <tag> and ends with </tag>
+  if (sel.toLowerCase().startsWith(openTag) && sel.toLowerCase().endsWith(closeTag) && sel.length >= openTag.length + closeTag.length) {
+    const inner = sel.slice(openTag.length, sel.length - closeTag.length);
+    nextVal = val.slice(0, start) + inner + val.slice(end);
+    nextStart = start;
+    nextEnd = start + inner.length;
+  }
+  // Case 2: selection is immediately surrounded by <tag> ... </tag>
+  else if (
+    start >= openTag.length &&
+    val.slice(start - openTag.length, start).toLowerCase() === openTag &&
+    val.slice(end, end + closeTag.length).toLowerCase() === closeTag
+  ) {
+    nextVal = val.slice(0, start - openTag.length) + sel + val.slice(end + closeTag.length);
+    nextStart = start - openTag.length;
+    nextEnd = nextStart + sel.length;
+  }
+  // Case 3: wrap selection (or insert empty tag pair at cursor)
+  else {
+    nextVal = val.slice(0, start) + openTag + sel + closeTag + val.slice(end);
+    nextStart = start + openTag.length;
+    nextEnd = nextStart + sel.length;
+  }
+
+  applyVal(nextVal);
+  requestAnimationFrame(() => {
+    try {
+      el.focus();
+      el.setSelectionRange(nextStart, nextEnd);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+function FormatToolbar({ onBold, onUnderline, c, t, compact = false }) {
+  const btnCls = `inline-flex items-center justify-center rounded-md border font-serif transition-colors ${
+    compact ? 'h-6 w-6 text-[11px]' : 'h-6 px-2 text-xs'
+  } ${c.outlineBtn}`;
+  return (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onBold}
+        title={`${t('formatBold')} (Ctrl+B)`}
+        className={`${btnCls} font-bold`}
+      >
+        B
+      </button>
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onUnderline}
+        title={`${t('formatUnderline')} (Ctrl+U)`}
+        className={`${btnCls} underline underline-offset-2`}
+      >
+        U
+      </button>
+    </div>
+  );
+}
+
+function Field({ label, right, children }) {
   const { c } = useApp();
   return (
     <div>
-      <label className={`mb-1 block text-xs font-medium ${c.sub}`}>{label}</label>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <label className={`block text-xs font-medium ${c.sub}`}>{label}</label>
+        {right}
+      </div>
       {children}
     </div>
   );
@@ -19,8 +101,23 @@ function Field({ label, children }) {
 export function QuestionEditor({ q, index, onChange, onDelete, onOpenPdfCrop, cardId, highlighted = false }) {
   const { c, t } = useApp();
   const [zoomImg, setZoomImg] = useState('');
+  const stemRef = useRef(null);
+  const optRefs = useRef({});
   const inputCls = `w-full rounded-xl border px-3 py-2 text-sm outline-none ${c.input}`;
   const set = (patch) => onChange({ ...q, ...patch });
+
+  const handleFormatKeyDown = (e, el, value, apply) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'u') {
+        e.preventDefault();
+        toggleInlineTag(el, value, 'u', apply);
+      } else if (k === 'b') {
+        e.preventDefault();
+        toggleInlineTag(el, value, 'b', apply);
+      }
+    }
+  };
 
   const setOpt = (i, patch) =>
     set({ options: q.options.map((o, idx) => (idx === i ? { ...o, ...patch } : o)) });
@@ -109,11 +206,23 @@ export function QuestionEditor({ q, index, onChange, onDelete, onOpenPdfCrop, ca
       </div>
 
       <div className="space-y-3">
-        <Field label={t('questionText')}>
+        <Field
+          label={t('questionText')}
+          right={
+            <FormatToolbar
+              c={c}
+              t={t}
+              onBold={() => toggleInlineTag(stemRef.current, q.text, 'b', (v) => set({ text: v }))}
+              onUnderline={() => toggleInlineTag(stemRef.current, q.text, 'u', (v) => set({ text: v }))}
+            />
+          }
+        >
           <textarea
+            ref={stemRef}
             rows={Math.min(8, Math.max(2, (q.text || '').split('\n').length + 1))}
             value={q.text}
             onChange={(e) => set({ text: e.target.value })}
+            onKeyDown={(e) => handleFormatKeyDown(e, stemRef.current, q.text, (v) => set({ text: v }))}
             onBlur={() => {
               const formatted = formatStemForDisplay(q.text);
               if (formatted !== q.text) set({ text: formatted });
@@ -162,10 +271,21 @@ export function QuestionEditor({ q, index, onChange, onDelete, onOpenPdfCrop, ca
                     {isCorrect ? <IconCheck size={16} /> : o.key}
                   </button>
                   <input
+                    ref={(el) => {
+                      optRefs.current[i] = el;
+                    }}
                     value={o.text}
                     placeholder={q.hasImage && !o.text ? t('imageOptionPlaceholder') : t('optionText', { k: o.key })}
                     onChange={(e) => setOpt(i, { text: e.target.value })}
+                    onKeyDown={(e) => handleFormatKeyDown(e, optRefs.current[i], o.text, (v) => setOpt(i, { text: v }))}
                     className={inputCls}
+                  />
+                  <FormatToolbar
+                    compact
+                    c={c}
+                    t={t}
+                    onBold={() => toggleInlineTag(optRefs.current[i], o.text, 'b', (v) => setOpt(i, { text: v }))}
+                    onUnderline={() => toggleInlineTag(optRefs.current[i], o.text, 'u', (v) => setOpt(i, { text: v }))}
                   />
                   <button
                     type="button"

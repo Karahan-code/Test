@@ -16,7 +16,9 @@ import { TestPackImportModal } from './components/TestPackImportModal';
 import { RescanRepairModal } from './components/RescanRepairModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { UpdateBanner } from './components/UpdateBanner';
-import { AppLogo, IconBulb, IconCards, IconClock, IconSidebar } from './components/Icons';
+import { BatchRouteModal } from './components/BatchRouteModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { AppLogo, IconBulb, IconCards, IconCheck, IconClock, IconPlay, IconShuffle, IconSidebar } from './components/Icons';
 import { Dashboard } from './views/Dashboard';
 import { ImportView } from './views/ImportView';
 import { TestEditorView } from './views/TestEditorView';
@@ -26,6 +28,7 @@ import { ResultsView } from './views/ResultsView';
 import { SettingsView } from './views/SettingsView';
 import { QuestionBankView } from './views/QuestionBankView';
 import { StatisticsView } from './views/StatisticsView';
+import { CoursesView } from './views/CoursesView';
 import { buildFolderPack, buildFullBackupPack, buildMultiTestPack, buildTestPack, parseTestPack, safeFileSlug } from './testpack';
 import {
   canGoBack,
@@ -35,17 +38,66 @@ import {
   stepHistory,
 } from './navHistory';
 import { EXAM_PRESETS, getExamPreset } from './presets';
-import { playClick, playComplete } from './sound';
-import { fmt2, formatDateTime, formatDuration, getDescendantFolderIds, isQuestionValid } from './utils';
+import { playClick, playComplete, playStep } from './sound';
+import {
+  applyOptionOrder,
+  fmt2,
+  formatDateTime,
+  formatDuration,
+  getDescendantFolderIds,
+  isQuestionValid,
+  shuffleArray,
+} from './utils';
+
+const WEBSITE_UPDATE_URL = 'https://karahan-code.github.io/Test/';
+
+function prepareRegularTestQuestions(test, { shuffleQuestions = false, shuffleOptions = false } = {}) {
+  const valid = test.questions.filter(isQuestionValid);
+  const base = valid.length ? valid : test.questions;
+  const ordered = shuffleQuestions ? shuffleArray(base) : [...base];
+  const shuffledOrder = ordered.map((q) => q.id);
+  const optionShuffleMaps = {};
+
+  const questions = ordered.map((q) => {
+    if (!shuffleOptions || q.isCancelled || !q.options?.length || q.options.length < 2) return q;
+    const origIdx = q.options.map((_, i) => i);
+    const perm = shuffleArray(origIdx);
+    optionShuffleMaps[q.id] = perm;
+    return applyOptionOrder(q, perm);
+  });
+
+  return { questions, shuffledOrder, optionShuffleMaps };
+}
+
+function reconstructResumedQuestions(test, saved) {
+  const valid = test.questions.filter(isQuestionValid);
+  const pool = valid.length ? valid : test.questions;
+  const byId = new Map(pool.map((q) => [q.id, q]));
+
+  let ordered;
+  if (Array.isArray(saved?.shuffledOrder) && saved.shuffledOrder.length) {
+    ordered = saved.shuffledOrder.map((id) => byId.get(id)).filter(Boolean);
+    for (const q of pool) {
+      if (!saved.shuffledOrder.includes(q.id)) ordered.push(q);
+    }
+  } else {
+    ordered = [...pool];
+  }
+
+  const maps = saved?.optionShuffleMaps || {};
+  return ordered.map((q) => (Array.isArray(maps[q.id]) ? applyOptionOrder(q, maps[q.id]) : q));
+}
 
 export default function App() {
-  const { db, c, t, lang, actions, settings, aiEnabled, api, toast } = useApp();
-  const { enqueueFile, enqueueTestEnrich } = useImportQueue();
-  const [view, setView] = useState('dashboard'); // dashboard | starred | mistakes | stats | import | editor | quiz | flashcards | results | settings
+  const { db, c, t, lang, themeName, actions, settings, aiEnabled, api, toast } = useApp();
+  const { enqueueFile, enqueueBuffer, enqueueTestEnrich } = useImportQueue();
+  const [view, setView] = useState('dashboard'); // dashboard | starred | mistakes | stats | courses | import | editor | quiz | flashcards | results | settings
   const [scope, setScope] = useState({ type: 'all' });
   const [search, setSearch] = useState('');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchInit, setGlobalSearchInit] = useState('');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [batchPdfModal, setBatchPdfModal] = useState(null); // null | { files, defaultFolderId }
   const [quizFocusMode, setQuizFocusMode] = useState(false);
   const [reviewJob, setReviewJob] = useState(null);
   const [importKey, setImportKey] = useState(0);
@@ -116,7 +168,7 @@ export default function App() {
     setView('import');
   };
 
-  // Global Ctrl+K (Search), Alt+ArrowLeft / Alt+ArrowRight (Back/Forward), and Mouse Side Buttons (3 / 4)
+  // Global Ctrl+K (Search), `?` (Shortcuts Guide), Alt+ArrowLeft / Alt+ArrowRight (Back/Forward), and Mouse Side Buttons (3 / 4)
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
@@ -124,6 +176,15 @@ export default function App() {
         setGlobalSearchInit(search.trim());
         setGlobalSearchOpen((v) => !v);
         return;
+      }
+      const tag = e.target?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+      if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
+        if (!document.querySelector('[data-modal]') || shortcutsOpen) {
+          e.preventDefault();
+          setShortcutsOpen((v) => !v);
+          return;
+        }
       }
       if (view === 'quiz' || view === 'flashcards') return;
       if (document.querySelector('[data-modal]')) return;
@@ -152,7 +213,7 @@ export default function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [search, view, goBack, goForward]);
+  }, [search, view, goBack, goForward, shortcutsOpen]);
 
   // Electron Windows mouse Back/Forward side-button app-command IPC
   useEffect(() => {
@@ -181,16 +242,9 @@ export default function App() {
     await api.checkForUpdates?.();
   }, [api]);
 
-  const handleDownloadUpdate = useCallback(async () => {
-    const res = await api.downloadUpdate?.();
-    if (res?.portable && res.releaseUrl) {
-      api.openExternal?.(res.releaseUrl);
-    }
-  }, [api]);
-
-  const handleInstallUpdate = useCallback(() => {
-    api.installUpdate?.();
-  }, [api]);
+  const handleOpenUpdateWebsite = useCallback(() => {
+    api.openExternal?.(updateStatus?.websiteUrl || WEBSITE_UPDATE_URL);
+  }, [api, updateStatus?.websiteUrl]);
 
   // .testpack Export & Import handlers (guaranteed zero API keys and zero local paths)
   const exportPackPayload = useCallback(
@@ -208,14 +262,14 @@ export default function App() {
   );
 
   const handleExportFullBackup = useCallback(async () => {
-    const ver = (await api.getAppVersion?.()) || '1.7.0';
+    const ver = (await api.getAppVersion?.()) || '1.8.0';
     const stamp = new Date().toISOString().slice(0, 10);
     await exportPackPayload(buildFullBackupPack(db, ver), `Test-Backup-${stamp}.testpack`);
   }, [api, db, exportPackPayload]);
 
   const handleExportTestPack = useCallback(
     async (test) => {
-      const ver = (await api.getAppVersion?.()) || '1.7.0';
+      const ver = (await api.getAppVersion?.()) || '1.8.0';
       await exportPackPayload(buildTestPack(test, db, ver), `${safeFileSlug(test.name)}.testpack`);
     },
     [api, db, exportPackPayload]
@@ -223,7 +277,7 @@ export default function App() {
 
   const handleExportMultiTestPack = useCallback(
     async (tests) => {
-      const ver = (await api.getAppVersion?.()) || '1.7.0';
+      const ver = (await api.getAppVersion?.()) || '1.8.0';
       const stamp = new Date().toISOString().slice(0, 10);
       await exportPackPayload(buildMultiTestPack(tests, db, ver), `Test-Selected-${tests.length}-${stamp}.testpack`);
     },
@@ -232,7 +286,7 @@ export default function App() {
 
   const handleExportFolderPack = useCallback(
     async (folder) => {
-      const ver = (await api.getAppVersion?.()) || '1.7.0';
+      const ver = (await api.getAppVersion?.()) || '1.8.0';
       await exportPackPayload(buildFolderPack(folder.id, db, ver), `${safeFileSlug(folder.name)}.testpack`);
     },
     [api, db, exportPackPayload]
@@ -283,7 +337,49 @@ export default function App() {
     [api, openParsedPackText, handleDropTestPackFile]
   );
 
-  // Window-level PDF & .testpack drop
+  // OS .testpack file association (cold-start + warm second-instance)
+  useEffect(() => {
+    api.consumePendingTestPack?.().then((payload) => {
+      if (payload?.content) openParsedPackText(payload.content, payload.fileName || 'package.testpack', null);
+    });
+    if (typeof api.onOpenedTestPack !== 'function') return;
+    return api.onOpenedTestPack((payload) => {
+      if (payload?.content) openParsedPackText(payload.content, payload.fileName || 'package.testpack', null);
+    });
+  }, [api, openParsedPackText]);
+
+  // In-App Portal Browser PDF capture listener
+  useEffect(() => {
+    if (typeof api.onPortalPdfCaptured !== 'function') return;
+    return api.onPortalPdfCaptured(async (payload) => {
+      if (!payload?.filePath) return;
+      const res = await api.readCapturedPdf?.(payload.filePath);
+      if (!res?.ok || !res.data) return;
+      const targetFolderId = payload.folderId || (scope.type === 'folder' ? scope.id : null);
+      enqueueBuffer({
+        data: res.data,
+        fileName: payload.fileName || res.fileName || 'captured.pdf',
+        sourcePdfPath: payload.filePath,
+        folderId: targetFolderId,
+      });
+    });
+  }, [api, enqueueBuffer, scope]);
+
+  const handleOpenPortalBrowser = useCallback(async () => {
+    if (!api.isElectron || !api.openPortalBrowser) {
+      toast(t('portalDesktopOnly'));
+      return;
+    }
+    const r = await api.openPortalBrowser({
+      folders: db.folders || [],
+      bookmarks: settings.portalBookmarks || [],
+      theme: themeName,
+      lang,
+    });
+    if (r && !r.ok && r.error) toast(String(r.error).slice(0, 140));
+  }, [api, db.folders, settings.portalBookmarks, themeName, lang, t, toast]);
+
+  // Window-level PDF & .testpack drop (supports Smart Batch Auto-Router for 2+ PDFs)
   useEffect(() => {
     const over = (e) => {
       if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
@@ -294,12 +390,18 @@ export default function App() {
       const files = Array.from(e.dataTransfer.files || []);
       if (!files.length) return;
       const folderId = scope.type === 'folder' ? scope.id : null;
+      const pdfs = [];
       for (const f of files) {
         if (/\.(?:testpack|json)$/i.test(f.name)) {
           handleDropTestPackFile(f, folderId);
         } else if (view !== 'import') {
-          enqueueFile(f, { folderId });
+          pdfs.push(f);
         }
+      }
+      if (pdfs.length >= 2) {
+        setBatchPdfModal({ files: pdfs, defaultFolderId: folderId });
+      } else if (pdfs.length === 1) {
+        enqueueFile(pdfs[0], { folderId });
       }
     };
     window.addEventListener('dragover', over);
@@ -315,6 +417,32 @@ export default function App() {
     setSession({ ...opts, sid: Date.now() });
     setResult(null);
     setView(opts.mode === 'flashcards' ? 'flashcards' : 'quiz');
+  };
+
+  const resumeSavedTest = (test) => {
+    const saved = db.inProgressSessions?.[test.id];
+    if (!saved) {
+      setModal({ type: 'start', test });
+      return;
+    }
+    const questions = reconstructResumedQuestions(test, saved);
+    startSession({
+      testId: test.id,
+      sessionKey: test.id,
+      testName: test.name,
+      questions,
+      mode: saved.mode || 'study',
+      limitSec: saved.limitSec || 0,
+      scoringOverride: saved.scoringOverride || null,
+      initialIndex: saved.questionIndex || 0,
+      initialAnswers: saved.answers || {},
+      initialEliminated: saved.eliminatedOptions || {},
+      initialFlaggedIndices: saved.flaggedIndices || [],
+      initialElapsedSec: saved.elapsedSeconds || 0,
+      shuffledOrder: saved.shuffledOrder || null,
+      optionShuffleMaps: saved.optionShuffleMaps || null,
+      kind: 'full',
+    });
   };
 
   const startFlashcards = (opts) => {
@@ -355,7 +483,9 @@ export default function App() {
   };
 
   const onTestAction = (type, test, extra = {}) => {
-    if (type === 'edit') {
+    if (type === 'resume') {
+      resumeSavedTest(test);
+    } else if (type === 'edit') {
       navigateTo({ view: 'editor', editTestId: test.id });
     } else if (type === 'enrich') {
       requestEnrich(test);
@@ -432,6 +562,8 @@ export default function App() {
             }}
             onOpenQuestionInTest={openQuestionInTest}
             onImport={() => openImport(null)}
+            onOpenPortalBrowser={handleOpenPortalBrowser}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
             onSettings={() => navigateTo({ view: 'settings' })}
             onNavigate={(nextView) => navigateTo({ view: nextView })}
             onOpenJobs={() => goDashboard({ type: 'all' })}
@@ -453,6 +585,8 @@ export default function App() {
               onOpenMixExam={(folderId) => setModal({ type: 'mixExam', initialFolderId: folderId })}
               onImportPackDialog={(folderId) => handleImportPackDialog(folderId)}
               onDropTestPackFile={handleDropTestPackFile}
+              onBatchPdfFiles={(files, defaultFolderId) => setBatchPdfModal({ files, defaultFolderId })}
+              onOpenCourses={() => navigateTo({ view: 'courses' })}
             />
           )}
           {view === 'starred' && (
@@ -477,6 +611,12 @@ export default function App() {
               onPracticeFolder={(folderId) => setModal({ type: 'mixExam', initialFolderId: folderId })}
             />
           )}
+          {view === 'courses' && (
+            <CoursesView
+              nav={nav}
+              onOpenFolder={(fid) => goDashboard({ type: 'folder', id: fid })}
+            />
+          )}
           {view === 'import' && (
             <ImportView
               key={importKey}
@@ -499,10 +639,10 @@ export default function App() {
               nav={nav}
               onExportFullBackup={handleExportFullBackup}
               onImportBackup={() => handleImportPackDialog(null)}
+              onRestoreAutoBackup={(content, name) => openParsedPackText(content, name, null)}
               updateStatus={updateStatus}
               onCheckUpdates={handleCheckUpdates}
-              onDownloadUpdate={handleDownloadUpdate}
-              onInstallUpdate={handleInstallUpdate}
+              onOpenUpdateWebsite={handleOpenUpdateWebsite}
             />
           )}
           {view === 'quiz' && session && (
@@ -513,11 +653,12 @@ export default function App() {
               onRequestEnrich={requestEnrich}
               onRequestRescan={(tst) => setModal({ type: 'rescan', test: tst })}
               onFocusModeChange={setQuizFocusMode}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
               onFinish={(attempt, questions) => {
                 setQuizFocusMode(false);
                 if (session.testId) actions.addAttempt(session.testId, attempt);
                 else actions.addMixAttempt(attempt);
-                setResult({ attempt, questions, session });
+                setResult({ attempt, questions, session, testId: session.testId || null });
                 setView('results');
               }}
             />
@@ -557,15 +698,31 @@ export default function App() {
         </main>
       </div>
 
-      {/* Non-intrusive GitHub Auto-Update Banner */}
+      {/* Non-intrusive Website-Redirect Update Banner */}
       {!inQuizOrCards && (
         <UpdateBanner
           status={updateStatus}
           dismissed={updateDismissed}
           onDismiss={() => setUpdateDismissed(true)}
-          onDownload={handleDownloadUpdate}
-          onInstall={handleInstallUpdate}
-          onOpenGithub={() => api.openExternal?.(updateStatus?.releaseUrl)}
+          onOpenWebsite={handleOpenUpdateWebsite}
+        />
+      )}
+
+      {/* Keyboard Shortcuts Guide Modal (?) */}
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+
+      {/* Smart Batch PDF Auto-Router Preview Modal (2+ PDFs dropped/picked) */}
+      {batchPdfModal && (
+        <BatchRouteModal
+          files={batchPdfModal.files}
+          defaultFolderId={batchPdfModal.defaultFolderId}
+          onClose={() => setBatchPdfModal(null)}
+          onConfirm={(routed) => {
+            setBatchPdfModal(null);
+            for (const item of routed) {
+              enqueueFile(item.file, { folderId: item.targetFolderId });
+            }
+          }}
         />
       )}
 
@@ -587,18 +744,31 @@ export default function App() {
       {modal?.type === 'start' && (
         <ModeModal
           test={modal.test}
+          savedSession={db.inProgressSessions?.[modal.test.id] || null}
+          onResume={() => {
+            const tst = modal.test;
+            setModal(null);
+            resumeSavedTest(tst);
+          }}
           onClose={() => setModal(null)}
-          onBegin={(mode, limitSec, scoringOverride) => {
-            const valid = modal.test.questions.filter(isQuestionValid);
-            const questions = valid.length ? valid : modal.test.questions;
+          onBegin={(mode, limitSec, scoringOverride, { shuffleQuestions, shuffleOptions } = {}) => {
+            const tst = modal.test;
+            actions.clearInProgressSession(tst.id);
+            const { questions, shuffledOrder, optionShuffleMaps } = prepareRegularTestQuestions(tst, {
+              shuffleQuestions,
+              shuffleOptions,
+            });
             setModal(null);
             startSession({
-              testId: modal.test.id,
-              testName: modal.test.name,
+              testId: tst.id,
+              sessionKey: mode === 'flashcards' ? null : tst.id,
+              testName: tst.name,
               questions,
               mode,
               limitSec,
               scoringOverride,
+              shuffledOrder,
+              optionShuffleMaps,
               kind: 'full',
             });
           }}
@@ -621,6 +791,20 @@ export default function App() {
           editMode={modal.editMode}
           onClose={() => setModal(null)}
           onApply={(items, opts) => actions.mergeEnrichedQuestions(modal.test.id, items, opts)}
+          onRemoveHints={(scope) => {
+            const testId = modal.test.id;
+            const snap = actions.removeTestHints(testId, scope);
+            if (!snap) return;
+            toast(scope === 'all' ? t('hintsAndExplRemoved') : t('hintsOnlyRemoved'), {
+              duration: 6000,
+              actionLabel: t('undo'),
+              onAction: () => {
+                actions.restoreTestHints(testId, snap);
+                playStep();
+                toast(t('undoneToast'));
+              },
+            });
+          }}
         />
       )}
       {modal?.type === 'rescan' && (
@@ -644,7 +828,12 @@ export default function App() {
           parsed={modal.parsed}
           defaultFolderId={modal.defaultFolderId}
           onClose={() => setModal(null)}
-          onImport={(pack, opts) => actions.importTestPack(pack, opts)}
+          onImport={async (pack, opts) => {
+            if (opts?.mode === 'replace') {
+              await api.createAutoBackup?.('pre-destructive');
+            }
+            actions.importTestPack(pack, opts);
+          }}
         />
       )}
       {modal?.type === 'rename' && (
@@ -742,7 +931,10 @@ export default function App() {
         <FolderDeleteModal
           folder={modal.folder}
           onClose={() => setModal(null)}
-          onDelete={(deleteMode) => {
+          onDelete={async (deleteMode) => {
+            if (deleteMode === 'delete_all') {
+              await api.createAutoBackup?.('pre-destructive');
+            }
             const parentId = modal.folder.parentId || null;
             const doomed =
               deleteMode === 'delete_all'
@@ -759,12 +951,28 @@ export default function App() {
   );
 }
 
-function ModeModal({ test, onClose, onBegin }) {
+function ModeModal({ test, savedSession, onResume, onClose, onBegin }) {
   const { c, t, lang, settings, actions, toast } = useApp();
   const initPreset = getExamPreset(settings.examPreset || 'custom');
   const [mode, setMode] = useState('study');
   const [presetId, setPresetId] = useState(initPreset.id);
   const [minutes, setMinutes] = useState(initPreset.minutes || Math.max(1, Math.round(test.questions.length * 1.0)));
+  const [shuffleQ, setShuffleQ] = useState(!!settings.shuffleRegularQuestions);
+  const [shuffleO, setShuffleO] = useState(!!settings.shuffleRegularOptions);
+
+  const toggleShuffleQ = () => {
+    playClick();
+    const next = !shuffleQ;
+    setShuffleQ(next);
+    actions.setSettings({ shuffleRegularQuestions: next });
+  };
+
+  const toggleShuffleO = () => {
+    playClick();
+    const next = !shuffleO;
+    setShuffleO(next);
+    actions.setSettings({ shuffleRegularOptions: next });
+  };
 
   const opts = [
     { id: 'study', title: t('studyMode'), desc: t('studyDesc'), icon: <IconBulb size={20} /> },
@@ -810,15 +1018,37 @@ function ModeModal({ test, onClose, onBegin }) {
               onBegin(
                 mode,
                 mode === 'exam' ? Math.max(0, Number(minutes) || 0) * 60 : 0,
-                scoringOverride
+                scoringOverride,
+                { shuffleQuestions: shuffleQ, shuffleOptions: shuffleO }
               )
             }
           >
-            {t('beginTest')}
+            {savedSession ? t('startFreshBtn') : t('beginTest')}
           </Btn>
         </>
       }
     >
+      {/* Resume Saved Progress Banner */}
+      {savedSession && onResume && (
+        <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${c.warnBox}`}>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-bold">
+              {t('resumePromptTitle', {
+                cur: Math.min(test.questions.length, (savedSession.questionIndex || 0) + 1),
+                tot: test.questions.length,
+              })}
+            </div>
+            <div className={`mt-0.5 text-[11px] ${c.sub}`}>
+              {savedSession.mode === 'exam' ? t('examMode') : t('studyMode')} ·{' '}
+              {t('resumeAnsweredCount', { n: savedSession.answeredCount || 0 })}
+            </div>
+          </div>
+          <Btn className="!px-3.5 !py-1.5 text-xs" onClick={onResume}>
+            <IconPlay size={12} /> {t('resumeFromWhereLeft')}
+          </Btn>
+        </div>
+      )}
+
       <p className={`mb-3 text-sm ${c.sub}`}>{t('chooseMode')}</p>
       <div className="space-y-2.5">
         {opts.map((o) => (
@@ -837,6 +1067,33 @@ function ModeModal({ test, onClose, onBegin }) {
               <span className={`block font-semibold ${c.text}`}>{o.title}</span>
               <span className={`block text-xs ${c.sub}`}>{o.desc}</span>
             </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Regular Test Shuffle Toggles (persisted, works in Study, Exam & Flashcards) */}
+      <div className="mt-4 flex flex-wrap gap-2">
+        {[
+          { on: shuffleQ, toggle: toggleShuffleQ, label: t('shuffleQuestions') },
+          { on: shuffleO, toggle: toggleShuffleO, label: t('shuffleOptions') },
+        ].map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            onClick={item.toggle}
+            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+              item.on ? c.selectedBox : `${c.border} ${c.bg}`
+            } ${c.text}`}
+          >
+            <span
+              className={`flex h-4 w-4 items-center justify-center rounded border ${
+                item.on ? `${c.primaryBg} border-transparent text-[#FFFFFF]` : `${c.border} ${c.card}`
+              }`}
+            >
+              {item.on && <IconCheck size={11} />}
+            </span>
+            <IconShuffle size={12} className={item.on ? c.primaryText : c.sub} />
+            <span>{item.label}</span>
           </button>
         ))}
       </div>

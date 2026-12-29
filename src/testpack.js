@@ -77,66 +77,124 @@ function pickStatsForTests(tests, questionStats) {
   return out;
 }
 
+function sanitizeCourse(c) {
+  const numOrNull = (v) =>
+    v === '' || v === null || v === undefined || !Number.isFinite(Number(v))
+      ? null
+      : Math.max(0, Math.min(100, Number(v)));
+  const extras = Array.isArray(c.extraComponents)
+    ? c.extraComponents
+        .filter((e) => e && typeof e === 'object')
+        .map((e) => ({
+          id: String(e.id || uid()),
+          label: String(e.label || e.name || 'Ödev').trim() || 'Ödev',
+          weight: Number.isFinite(Number(e.weight)) ? Math.max(0, Math.min(100, Number(e.weight))) : 0,
+          score: numOrNull(e.score),
+        }))
+    : [];
+  const status = ['completed', 'active', 'planned', 'failed'].includes(c.status) ? c.status : 'active';
+  const rawLabel = typeof c.termLabel === 'string' && c.termLabel.trim() ? c.termLabel.trim() : typeof c.term === 'string' && c.term.trim() ? c.term.trim() : '';
+  const termIndex = Number.isFinite(Number(c.termIndex)) && Number(c.termIndex) >= 1
+    ? Math.round(Number(c.termIndex))
+    : Number((rawLabel.match(/(\d+)/) || [])[1]) || 1;
+  return {
+    id: String(c.id || uid()),
+    name: String(c.name || 'Course').trim() || 'Course',
+    code: typeof c.code === 'string' ? c.code.trim() : '',
+    termIndex,
+    termLabel: rawLabel || `${termIndex}. Dönem`,
+    credits: Number.isFinite(Number(c.credits)) && Number(c.credits) >= 0 ? Number(c.credits) : 5,
+    status,
+    midterm: numOrNull(c.midterm),
+    final: numOrNull(c.final),
+    resit: numOrNull(c.resit),
+    summerSchool: numOrNull(c.summerSchool !== undefined ? c.summerSchool : c.summerOrMakeup),
+    summerSchoolFull: !!c.summerSchoolFull,
+    midtermWeight: Number.isFinite(Number(c.midtermWeight)) ? Math.max(0, Math.min(100, Number(c.midtermWeight))) : 30,
+    finalWeight: Number.isFinite(Number(c.finalWeight)) ? Math.max(0, Math.min(100, Number(c.finalWeight))) : 70,
+    extraComponents: extras,
+    manualLetterGrade: typeof c.manualLetterGrade === 'string' ? c.manualLetterGrade.trim().toUpperCase() : '',
+    isRepeatedFromId: typeof c.isRepeatedFromId === 'string' && c.isRepeatedFromId ? c.isRepeatedFromId : null,
+    linkedFolderId: c.linkedFolderId ? String(c.linkedFolderId) : null,
+    color: typeof c.color === 'string' && SAFE_COLOR_RE.test(c.color) ? c.color : DEFAULT_FOLDER_COLOR,
+    icon: typeof c.icon === 'string' && c.icon.trim() ? c.icon.trim() : 'book-open',
+    createdAt: c.createdAt || new Date().toISOString(),
+  };
+}
+
 /** Export complete library backup (ZERO API keys / local file paths ever included). */
-export function buildFullBackupPack(db, appVersion = '1.7.0') {
+export function buildFullBackupPack(db, appVersion = '1.8.0') {
   const folders = (db.folders || []).map(sanitizeFolder);
   const tests = (db.tests || []).map((t) => sanitizeTest(t, { includeAttempts: true }));
+  const courses = (db.courses || []).map(sanitizeCourse);
   const questionStats = pickStatsForTests(tests, db.questionStats);
   const mixAttempts = (db.mixAttempts || []).map(sanitizeAttempt);
   return {
     format: 'testpack',
-    schemaVersion: 2,
+    schemaVersion: 3,
     appVersion,
     kind: 'full',
     exportedAt: new Date().toISOString(),
     folders,
     tests,
+    courses,
     questionStats,
     mixAttempts,
     scoring: {
       maxScore: Number(db.settings?.maxScore) > 0 ? Number(db.settings.maxScore) : 100,
       penaltyRule: Number(db.settings?.penaltyRule) >= 0 ? Number(db.settings.penaltyRule) : 4,
       examPreset: db.settings?.examPreset || 'custom',
+      targetScore: Number(db.settings?.targetScore) > 0 ? Number(db.settings.targetScore) : 50,
+      gradeScale: Array.isArray(db.settings?.gradeScale) ? db.settings.gradeScale : undefined,
+      defaultMidtermWeight: Number.isFinite(Number(db.settings?.defaultMidtermWeight))
+        ? Number(db.settings.defaultMidtermWeight)
+        : 30,
+      defaultFinalWeight: Number.isFinite(Number(db.settings?.defaultFinalWeight))
+        ? Number(db.settings.defaultFinalWeight)
+        : 70,
+      targetCredits: Number(db.settings?.targetCredits) > 0 ? Number(db.settings.targetCredits) : 120,
     },
   };
 }
 
 /** Export a single test cleanly for sharing (hints, explanations, images, notes, starred preserved; zero API keys/paths). */
-export function buildTestPack(test, db, appVersion = '1.7.0') {
+export function buildTestPack(test, db, appVersion = '1.8.0') {
   const clean = sanitizeTest({ ...test, folderId: null }, { includeAttempts: false });
   return {
     format: 'testpack',
-    schemaVersion: 2,
+    schemaVersion: 3,
     appVersion,
     kind: 'test',
     exportedAt: new Date().toISOString(),
     folders: [],
     tests: [clean],
+    courses: [],
     questionStats: {},
     mixAttempts: [],
   };
 }
 
 /** Export multiple selected tests cleanly in one .testpack (zero API keys/paths). */
-export function buildMultiTestPack(tests, _db, appVersion = '1.7.0') {
+export function buildMultiTestPack(tests, _db, appVersion = '1.8.0') {
   const list = (Array.isArray(tests) ? tests : []).map((t) =>
     sanitizeTest({ ...t, folderId: null }, { includeAttempts: false })
   );
   return {
     format: 'testpack',
-    schemaVersion: 2,
+    schemaVersion: 3,
     appVersion,
     kind: 'test',
     exportedAt: new Date().toISOString(),
     folders: [],
     tests: list,
+    courses: [],
     questionStats: {},
     mixAttempts: [],
   };
 }
 
 /** Export a folder, its nested subfolders, and all tests inside (zero API keys/paths). */
-export function buildFolderPack(folderId, db, appVersion = '1.7.0') {
+export function buildFolderPack(folderId, db, appVersion = '1.8.0') {
   const descendants = getDescendantFolderIds(db.folders || [], folderId);
   const folders = (db.folders || [])
     .filter((f) => descendants.has(f.id))
@@ -165,22 +223,27 @@ export function parseTestPack(rawText) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return { ok: false, error: 'invalid_format' };
     }
-    const isPack = raw.format === 'testpack' || Array.isArray(raw.tests) || Array.isArray(raw.folders);
+    const isPack =
+      raw.format === 'testpack' ||
+      Array.isArray(raw.tests) ||
+      Array.isArray(raw.folders) ||
+      Array.isArray(raw.courses);
     if (!isPack) return { ok: false, error: 'invalid_format' };
 
     const folders = Array.isArray(raw.folders) ? raw.folders.map(sanitizeFolder) : [];
     const tests = Array.isArray(raw.tests)
       ? raw.tests.map((t) => sanitizeTest(t, { includeAttempts: raw.kind === 'full' || !raw.format }))
       : [];
+    const courses = Array.isArray(raw.courses) ? raw.courses.map(sanitizeCourse) : [];
 
-    if (!folders.length && !tests.length) {
+    if (!folders.length && !tests.length && !courses.length) {
       return { ok: false, error: 'empty_pack' };
     }
 
     const kind =
       raw.kind === 'full' || raw.kind === 'folder' || raw.kind === 'test'
         ? raw.kind
-        : folders.length > 0 && (raw.scoring || raw.mixAttempts)
+        : (folders.length > 0 && (raw.scoring || raw.mixAttempts || courses.length > 0)) || courses.length > 0
           ? 'full'
           : folders.length > 0
             ? 'folder'
@@ -197,6 +260,15 @@ export function parseTestPack(rawText) {
             maxScore: Number(raw.scoring.maxScore) > 0 ? Number(raw.scoring.maxScore) : 100,
             penaltyRule: Number(raw.scoring.penaltyRule) >= 0 ? Number(raw.scoring.penaltyRule) : 4,
             examPreset: raw.scoring.examPreset || 'custom',
+            targetScore: Number(raw.scoring.targetScore) > 0 ? Number(raw.scoring.targetScore) : undefined,
+            gradeScale: Array.isArray(raw.scoring.gradeScale) ? raw.scoring.gradeScale : undefined,
+            defaultMidtermWeight: Number.isFinite(Number(raw.scoring.defaultMidtermWeight))
+              ? Number(raw.scoring.defaultMidtermWeight)
+              : undefined,
+            defaultFinalWeight: Number.isFinite(Number(raw.scoring.defaultFinalWeight))
+              ? Number(raw.scoring.defaultFinalWeight)
+              : undefined,
+            targetCredits: Number(raw.scoring.targetCredits) > 0 ? Number(raw.scoring.targetCredits) : undefined,
           }
         : null;
 
@@ -211,6 +283,7 @@ export function parseTestPack(rawText) {
         exportedAt: raw.exportedAt || null,
         folders,
         tests,
+        courses,
         questionStats,
         mixAttempts,
         scoring,
@@ -219,6 +292,7 @@ export function parseTestPack(rawText) {
         kind,
         folderCount: folders.length,
         testCount: tests.length,
+        courseCount: courses.length,
         questionCount,
         exportedAt: raw.exportedAt || null,
         appVersion: raw.appVersion || '',
@@ -248,12 +322,22 @@ export function applyTestPackToDb(db, pack, { mode = 'merge', targetFolderId = n
       sourcePdfPath: '',
       folderId: t.folderId && validFolderIds.has(t.folderId) ? t.folderId : null,
     }));
+    next.courses = (pack.courses || []).map((c) => ({
+      ...c,
+      linkedFolderId: c.linkedFolderId && validFolderIds.has(c.linkedFolderId) ? c.linkedFolderId : null,
+    }));
     next.questionStats = { ...(pack.questionStats || {}) };
     next.mixAttempts = [...(pack.mixAttempts || [])];
+    next.inProgressSessions = {};
     if (pack.scoring) {
       next.settings.maxScore = pack.scoring.maxScore;
       next.settings.penaltyRule = pack.scoring.penaltyRule;
       if (pack.scoring.examPreset) next.settings.examPreset = pack.scoring.examPreset;
+      if (pack.scoring.targetScore) next.settings.targetScore = pack.scoring.targetScore;
+      if (pack.scoring.gradeScale) next.settings.gradeScale = pack.scoring.gradeScale;
+      if (pack.scoring.defaultMidtermWeight !== undefined) next.settings.defaultMidtermWeight = pack.scoring.defaultMidtermWeight;
+      if (pack.scoring.defaultFinalWeight !== undefined) next.settings.defaultFinalWeight = pack.scoring.defaultFinalWeight;
+      if (pack.scoring.targetCredits) next.settings.targetCredits = pack.scoring.targetCredits;
     }
     return next;
   }
@@ -335,6 +419,23 @@ export function applyTestPackToDb(db, pack, { mode = 'merge', targetFolderId = n
     next.mixAttempts.push({
       ...a,
       id: existingMixIds.has(a.id) ? uid() : a.id,
+    });
+  }
+
+  if (!Array.isArray(next.courses)) next.courses = [];
+  const existingCourseIds = new Set(next.courses.map((c) => c.id));
+  const courseIdMap = new Map();
+  for (const c of pack.courses || []) {
+    const newCid = existingCourseIds.has(c.id) ? uid() : c.id;
+    courseIdMap.set(c.id, newCid);
+    existingCourseIds.add(newCid);
+  }
+  for (const c of pack.courses || []) {
+    next.courses.push({
+      ...c,
+      id: courseIdMap.get(c.id),
+      isRepeatedFromId: c.isRepeatedFromId ? courseIdMap.get(c.isRepeatedFromId) || c.isRepeatedFromId : null,
+      linkedFolderId: c.linkedFolderId && folderIdMap.has(c.linkedFolderId) ? folderIdMap.get(c.linkedFolderId) : null,
     });
   }
 

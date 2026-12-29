@@ -713,7 +713,7 @@ const PHASE1_MULTIMODAL_SYSTEM = `You are a fast, exact exam digitizer. Extract 
 
 RULES:
 1. Two-column layouts: Read the LEFT column completely top-to-bottom BEFORE the RIGHT column. Ignore diagonal watermarks, headers, footers, copyright text, and page numbers.
-2. Original language: Keep the EXACT language of the PDF (e.g., Turkish or English). Fix visual font encoding accurately (ç, ğ, ı, İ, ö, ş, ü).
+2. Original language & emphasis: Keep the EXACT language of the PDF (e.g., Turkish or English). Fix visual font encoding accurately (ç, ğ, ı, İ, ö, ş, ü). Preserve underlined words using <u>...</u> tags (e.g., "<u>değildir</u>", "<u>yer almaz</u>", "<u>sırasıyla</u>") and critical bold emphasis words with <b>...</b> where appropriate. Do NOT use any other HTML tags.
 3. Multi-line itemized stems: Preserve newline breaks ("\\n") between numbered/Roman items ("I. ...\\nII. ...\\nIII. ...\\nIV. ...") and put "\\n\\n" before the final question sentence.
 4. Answer keys: Read horizontal two-row tables ("1 2 3 ... 20" above "A B A D ...") AND classic keys ("1-A", "1. A"). Match each question to its exact answer key letter ("correct": "A"-"E", or null if no answer key exists).
 5. Multiple booklets: If the PDF has multiple booklets (e.g., "A Grubu" + A key, then "B Grubu" + B key), put each booklet in its own entry inside "booklets" with its label ("A Grubu", "B Grubu").
@@ -744,7 +744,7 @@ Return ONLY valid JSON:
 const PHASE1_TEXT_SYSTEM = `You are a fast, exact exam digitizer. Convert the cleaned exam text into strict JSON.
 
 RULES:
-1. Keep the EXACT original language (e.g., Turkish or English). Fix obvious encoding typos if any.
+1. Keep the EXACT original language (e.g., Turkish or English). Fix obvious encoding typos if any. Preserve any existing <u>...</u> or <b>...</b> emphasis tags cleanly.
 2. Preserve "\\n" between itemized lines ("I. ...\\nII. ...\\nIII. ...") and "\\n\\n" before the final question sentence.
 3. Use the provided ANSWER KEY for "correct" ("A"-"E"). If no key exists, infer the best answer and set "correctInferred": true.
 4. Keep separate booklets in separate entries under "booklets".
@@ -1151,6 +1151,7 @@ Extract ONLY the requested question numbers accurately in the EXACT original lan
 - Recover missing option A) or options near bottom margins.
 - Separate options A–E cleanly from the question stem.
 - Normalize bullet symbols to "• " on separate lines and preserve I./II./III. line breaks.
+- Preserve underlined words using <u>...</u> tags (e.g., "<u>değildir</u>") and critical bold emphasis with <b>...</b>; use NO other HTML tags.
 - Never split mid-sentence before lowercase "aşağıdakilerden hangisidir?".
 - If an option or stem relies on an icon/image, set "hasImage": true.
 Return ONLY valid JSON:

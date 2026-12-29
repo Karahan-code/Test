@@ -4,6 +4,7 @@ import { useImportQueue } from '../importQueue';
 import { Menu, Btn, TopControls } from '../components/ui';
 import { NavButtons } from '../components/NavButtons';
 import { GoalStrip } from '../components/GoalStrip';
+import { GradeCalculatorCard } from '../components/GradeCalculatorCard';
 import { FolderIcon } from '../components/FolderIcons';
 import { hasInternalDrag, parseDragPayload } from '../components/Sidebar';
 import { testMenuItems } from '../components/testMenu';
@@ -64,6 +65,8 @@ export function Dashboard({
   onOpenMixExam,
   onImportPackDialog,
   onDropTestPackFile,
+  onBatchPdfFiles,
+  onOpenCourses,
 }) {
   const { db, c, t, lang, settings, actions, scoring, themeName, toast } = useApp();
   const { jobs, enrichJobs, enqueueFile, cancelJob, cancelEnrichJob, removeJob } = useImportQueue();
@@ -244,11 +247,19 @@ export function Dashboard({
 
   const pickFiles = (fileList) => {
     const arr = Array.from(fileList || []);
+    const pdfs = [];
     for (const file of arr) {
       if (/\.(?:testpack|json)$/i.test(file.name)) {
         onDropTestPackFile?.(file, targetFolderId);
       } else {
-        enqueueFile(file, { folderId: targetFolderId });
+        pdfs.push(file);
+      }
+    }
+    if (pdfs.length >= 2 && onBatchPdfFiles) {
+      onBatchPdfFiles(pdfs, targetFolderId);
+    } else {
+      for (const pdf of pdfs) {
+        enqueueFile(pdf, { folderId: targetFolderId });
       }
     }
   };
@@ -505,6 +516,11 @@ export function Dashboard({
       <div className={`flex-1 overflow-y-auto px-8 ${activeSelectedIds.length > 0 ? 'pb-24' : 'pb-10'}`}>
         {/* Optional Exam Countdown & Daily Goal Strip on Home */}
         {scope.type === 'all' && !q && <GoalStrip />}
+
+        {/* In-Folder Course Grade Calculator — ONLY at top of root course folders (hidden in subfolders & Unfiled) */}
+        {scope.type === 'folder' && currentFolder && !currentFolder.parentId && !currentFolder.isDefault && (
+          <GradeCalculatorCard folder={currentFolder} onOpenCourses={onOpenCourses} />
+        )}
 
         {/* PDF / .testpack Dropzone */}
         <div
@@ -1335,6 +1351,26 @@ function HintsBadge({ test }) {
   );
 }
 
+function InProgressBadge({ test }) {
+  const { db, t, themeName } = useApp();
+  const saved = db.inProgressSessions?.[test.id];
+  if (!saved) return null;
+  const isDark = themeName === 'dark';
+  const cur = Math.min(test.questions.length, (saved.questionIndex || 0) + 1);
+  const tot = test.questions.length || saved.totalQuestions || 1;
+  return (
+    <span
+      className={`inline-flex flex-none items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+        isDark
+          ? 'border-[#6B4F12] bg-[#2A2310] text-[#FBBF24]'
+          : 'border-[#FCD34D] bg-[#FEF3C7] text-[#B45309]'
+      }`}
+    >
+      {t('inProgressBadge', { cur, tot })}
+    </span>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Test Components (Cards, Tiles, List) — Full Folder Path + Multi-Select
 // ---------------------------------------------------------------------------
@@ -1373,10 +1409,11 @@ function TestCard({
   onCancelEnrich,
   onTestAction,
 }) {
-  const { c, t, lang, scoring } = useApp();
+  const { db, c, t, lang, scoring } = useApp();
   const att = latestAttempt(test);
   const max = att?.maxScore ?? scoring.maxScore ?? 100;
   const scoreColor = scoreTone(att, max, c);
+  const hasSaved = !!db.inProgressSessions?.[test.id];
 
   return (
     <div
@@ -1402,6 +1439,7 @@ function TestCard({
               {test.name}
             </h3>
             <HintsBadge test={test} />
+            <InProgressBadge test={test} />
           </div>
           <div className={`mt-0.5 flex items-center gap-1.5 text-xs ${c.sub}`}>
             <span className="flex-none">
@@ -1418,7 +1456,7 @@ function TestCard({
                 <IconDots size={18} />
               </span>
             }
-            items={testMenuItems(test, t, onTestAction)}
+            items={testMenuItems(test, t, onTestAction, { hasInProgress: hasSaved })}
           />
         </div>
       </div>
@@ -1440,10 +1478,10 @@ function TestCard({
         <Btn
           onClick={(e) => {
             e.stopPropagation();
-            onTestAction('start', test);
+            onTestAction(hasSaved ? 'resume' : 'start', test);
           }}
         >
-          <IconPlay size={13} /> {t('start')}
+          <IconPlay size={13} /> {hasSaved ? t('resumeTestBtn') : t('start')}
         </Btn>
       </div>
     </div>
@@ -1462,11 +1500,12 @@ function TestTile({
   onCancelEnrich,
   onTestAction,
 }) {
-  const { c, t, scoring } = useApp();
+  const { db, c, t, scoring } = useApp();
   const att = latestAttempt(test);
   const max = att?.maxScore ?? scoring.maxScore ?? 100;
   const scoreColor = scoreTone(att, max, c);
   const qLabel = test.questions.length === 1 ? t('questionsCount1') : t('questionsCount', { n: test.questions.length });
+  const hasSaved = !!db.inProgressSessions?.[test.id];
 
   return (
     <div
@@ -1485,11 +1524,12 @@ function TestTile({
         <IconFile size={18} />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className={`truncate text-sm font-semibold ${c.text}`} title={test.name}>
             {test.name}
           </div>
           <HintsBadge test={test} />
+          <InProgressBadge test={test} />
         </div>
         {enrichJob ? (
           <EnrichBadge job={enrichJob} onCancel={onCancelEnrich} />
@@ -1509,8 +1549,8 @@ function TestTile({
       <div className="flex flex-none items-center gap-1" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
-          onClick={() => onTestAction('start', test)}
-          title={t('start')}
+          onClick={() => onTestAction(hasSaved ? 'resume' : 'start', test)}
+          title={hasSaved ? t('resumeTestBtn') : t('start')}
           className={`flex h-7 w-7 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 ${c.primaryBtn}`}
         >
           <IconPlay size={11} />
@@ -1521,7 +1561,7 @@ function TestTile({
               <IconDots size={16} />
             </span>
           }
-          items={testMenuItems(test, t, onTestAction)}
+          items={testMenuItems(test, t, onTestAction, { hasInProgress: hasSaved })}
         />
       </div>
     </div>
@@ -1540,11 +1580,12 @@ function TestListRow({
   onCancelEnrich,
   onTestAction,
 }) {
-  const { c, t, scoring } = useApp();
+  const { db, c, t, scoring } = useApp();
   const att = latestAttempt(test);
   const max = att?.maxScore ?? scoring.maxScore ?? 100;
   const scoreColor = scoreTone(att, max, c);
   const qLabel = test.questions.length === 1 ? t('questionsCount1') : t('questionsCount', { n: test.questions.length });
+  const hasSaved = !!db.inProgressSessions?.[test.id];
 
   return (
     <div
@@ -1566,6 +1607,7 @@ function TestListRow({
         </span>
       )}
       <HintsBadge test={test} />
+      <InProgressBadge test={test} />
       {enrichJob ? (
         <EnrichBadge job={enrichJob} onCancel={onCancelEnrich} compact />
       ) : (
@@ -1579,13 +1621,18 @@ function TestListRow({
         </>
       )}
       <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        {hasSaved && (
+          <Btn className="!px-2.5 !py-0.5 text-[11px]" onClick={() => onTestAction('resume', test)}>
+            <IconPlay size={10} /> {t('resumeTestBtn')}
+          </Btn>
+        )}
         <Menu
           trigger={
             <span className={`block rounded-full p-1 ${c.ghostBtn}`}>
               <IconDots size={16} />
             </span>
           }
-          items={testMenuItems(test, t, onTestAction)}
+          items={testMenuItems(test, t, onTestAction, { hasInProgress: hasSaved })}
         />
       </div>
     </div>
@@ -1766,6 +1813,7 @@ function DetailsView({
             const scoreColor = scoreTone(att, max, c);
             const ej = enrichJobs[test.id];
             const isSel = selectedIds.has(test.id);
+            const hasSaved = !!db.inProgressSessions?.[test.id];
             return (
               <tr
                 key={test.id}
@@ -1794,6 +1842,7 @@ function DetailsView({
                       </span>
                     )}
                     <HintsBadge test={test} />
+                    <InProgressBadge test={test} />
                     {ej && <EnrichBadge job={ej} onCancel={() => onCancelEnrich(test.id)} compact />}
                   </div>
                 </td>
@@ -1815,8 +1864,8 @@ function DetailsView({
                 </td>
                 <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                   <div className="inline-flex items-center gap-1.5">
-                    <Btn className="!px-3 !py-1 text-xs" onClick={() => onTestAction('start', test)}>
-                      <IconPlay size={11} /> {t('start')}
+                    <Btn className="!px-3 !py-1 text-xs" onClick={() => onTestAction(hasSaved ? 'resume' : 'start', test)}>
+                      <IconPlay size={11} /> {hasSaved ? t('resumeTestBtn') : t('start')}
                     </Btn>
                     <Menu
                       trigger={
@@ -1824,7 +1873,7 @@ function DetailsView({
                           <IconDots size={16} />
                         </span>
                       }
-                      items={testMenuItems(test, t, onTestAction)}
+                      items={testMenuItems(test, t, onTestAction, { hasInProgress: hasSaved })}
                     />
                   </div>
                 </td>

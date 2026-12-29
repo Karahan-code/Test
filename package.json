@@ -1,7 +1,7 @@
 {
   "name": "test-quiz-app",
   "productName": "Test",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Test - turn PDFs into interactive quizzes and exams",
   "author": "Onur",
   "license": "MIT",
@@ -88,6 +88,14 @@
       "signAndEditExecutable": false,
       "verifyUpdateCodeSignature": false
     },
+    "fileAssociations": [
+      {
+        "ext": "testpack",
+        "name": "Test Pack",
+        "description": "Test Quiz & Folder Package",
+        "role": "Editor"
+      }
+    ],
     "nsis": {
       "oneClick": true,
       "perMachine": false,

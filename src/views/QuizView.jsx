@@ -3,6 +3,8 @@ import { useApp } from '../i18n';
 import { Btn, ConfirmModal, Menu, Modal, TopControls } from '../components/ui';
 import { QuestionEditor } from '../components/QuestionEditor';
 import { QuestionStem } from '../components/QuestionStem';
+import { RichQuestionText } from '../components/RichQuestionText';
+import { FolderIcon } from '../components/FolderIcons';
 import { ManualTextImportModal } from '../components/ManualTextImportModal';
 import { PdfCropModal } from '../components/PdfCropModal';
 import { ImageLightbox } from '../components/ImageLightbox';
@@ -10,7 +12,18 @@ import { SettingsPanel } from './SettingsView';
 import { enrichWithAI } from '../ai';
 import { playClick, playComplete, playCorrect, playStep, playWrong } from '../sound';
 import { isTtsSupported, TTS_QUICK_SPEEDS, ttsEngine } from '../tts';
-import { cleanQuestion, computeScore, formatDuration, getTestHintCoverage, isQuestionValid, uid } from '../utils';
+import {
+  cleanQuestion,
+  computeScore,
+  DEFAULT_FOLDER_COLOR,
+  formatDuration,
+  getFolderFullPath,
+  getQuizFontStyle,
+  getTestHintCoverage,
+  isQuestionValid,
+  QUIZ_FONT_STEPS,
+  uid,
+} from '../utils';
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -23,6 +36,7 @@ import {
   IconFileText,
   IconFlag,
   IconGridMap,
+  IconHelpCircle,
   IconImage,
   IconMaximize,
   IconMinimize,
@@ -40,20 +54,40 @@ import {
   IconX,
 } from '../components/Icons';
 
-export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequestRescan, onFocusModeChange }) {
+export function QuizView({
+  session,
+  onFinish,
+  onExit,
+  onRequestEnrich,
+  onRequestRescan,
+  onFocusModeChange,
+  onOpenShortcuts,
+}) {
   const { db, c, t, themeName, settings, aiEnabled, aiConfig, scoring, api, actions, toast } = useApp();
   const { mode, kind, limitSec, testId } = session;
   const study = mode === 'study';
   const isDark = themeName === 'dark';
   const activeScoring = session.scoringOverride || scoring;
+  const sessionKey = session.sessionKey || (testId && kind !== 'retry' ? testId : null);
 
   const [questions, setQuestions] = useState(session.questions);
   const [index, setIndex] = useState(() =>
     Math.max(0, Math.min((session.questions?.length || 1) - 1, Number(session.initialIndex) || 0))
   );
-  const [answers, setAnswers] = useState({});
-  const [eliminated, setEliminated] = useState({}); // { [q.id]: { [optKey]: true } }
+  const [answers, setAnswers] = useState(() => ({ ...(session.initialAnswers || {}) }));
+  const [eliminated, setEliminated] = useState(() => ({ ...(session.initialEliminated || {}) })); // { [q.id]: { [optKey]: true } }
+  const [unsureMap, setUnsureMap] = useState(() => {
+    const out = {};
+    if (Array.isArray(session.initialFlaggedIndices)) {
+      for (const fi of session.initialFlaggedIndices) {
+        const qq = session.questions?.[fi];
+        if (qq) out[qq.id] = true;
+      }
+    }
+    return out;
+  });
   const [mapOpen, setMapOpen] = useState(false);
+  const [mapFilter, setMapFilter] = useState('all'); // 'all' | 'blank' | 'unsure'
   const [focusMode, setFocusMode] = useState(false);
   const [hintOpen, setHintOpen] = useState({});
   const [explainOpen, setExplainOpen] = useState({});
@@ -67,16 +101,61 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
   const [modal, setModal] = useState(null);
   const [draft, setDraft] = useState(null);
   const [, setTick] = useState(0);
-  const startedAt = useRef(Date.now());
+  const startedAt = useRef(Date.now() - Math.max(0, Number(session.initialElapsedSec) || 0) * 1000);
   const finished = useRef(false);
   const recordedIds = useRef(new Set());
   const hintRef = useRef(null);
   const explainRef = useRef(null);
   const noteRef = useRef(null);
   const noteSaveTimer = useRef(null);
+  const sessionSaveTimer = useRef(null);
+
+  const fontSizeKey = settings?.quizFontSize || 'md';
+  const fontStyle = getQuizFontStyle(fontSizeKey);
+  const fontIdx = Math.max(0, QUIZ_FONT_STEPS.indexOf(fontSizeKey));
+  const stepFontSize = (delta) => {
+    const nextIdx = Math.max(0, Math.min(QUIZ_FONT_STEPS.length - 1, fontIdx + delta));
+    if (nextIdx === fontIdx) return;
+    playClick();
+    actions.setSettings({ quizFontSize: QUIZ_FONT_STEPS[nextIdx] });
+  };
 
   const liveTest = testId ? db.tests.find((x) => x.id === testId) : null;
   const liveTestCoverage = useMemo(() => (liveTest ? getTestHintCoverage(liveTest) : null), [liveTest]);
+
+  // Header Breadcrumb Metadata (Folder path + bold Test Name / Special Bank label)
+  const headerBreadcrumb = useMemo(() => {
+    if (liveTest) {
+      const fp = liveTest.folderId ? getFolderFullPath(db.folders, liveTest.folderId) : null;
+      return {
+        folderPath: fp?.path || '',
+        color: fp?.leafColor || fp?.rootColor || DEFAULT_FOLDER_COLOR,
+        icon: fp?.leafIcon || fp?.rootIcon || 'folder',
+        iconColor: fp?.leafIconColor || fp?.rootIconColor || DEFAULT_FOLDER_COLOR,
+        title: liveTest.name,
+        fullTitle: fp?.path ? `${fp.path} › ${liveTest.name}` : liveTest.name,
+      };
+    }
+    if (kind === 'mix') {
+      const label = session.testName || t('mixExam');
+      const full = label.startsWith(t('mixExam')) ? label : `${t('mixExam')} · ${label}`;
+      return { folderPath: '', color: '#4285F4', icon: 'layers', iconColor: '#4285F4', title: full, fullTitle: full };
+    }
+    if (kind === 'starred') {
+      return { folderPath: '', color: '#F59E0B', icon: 'star', iconColor: '#F59E0B', title: t('starred'), fullTitle: t('starred') };
+    }
+    if (kind === 'mistakes') {
+      return { folderPath: '', color: '#EA4335', icon: 'folder', iconColor: '#EA4335', title: t('mistakeBank'), fullTitle: t('mistakeBank') };
+    }
+    return {
+      folderPath: '',
+      color: '#4285F4',
+      icon: 'folder',
+      iconColor: '#4285F4',
+      title: session.testName || '',
+      fullTitle: session.testName || '',
+    };
+  }, [liveTest, db.folders, kind, session.testName, t]);
 
   // Subscribe to offline TTS engine state and auto-stop on unmount
   useEffect(() => {
@@ -182,6 +261,73 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
 
   const answeredCount = useMemo(() => questions.filter((qq) => !!answers[qq.id]).length, [questions, answers]);
   const blankCount = total - answeredCount;
+  const unsureCount = useMemo(() => questions.filter((qq) => !!unsureMap[qq.id]).length, [questions, unsureMap]);
+
+  // Auto-save in-progress session (debounced on interaction + periodic timer + unmount flush)
+  const latestProgressRef = useRef(null);
+  latestProgressRef.current = {
+    sessionKey,
+    testId,
+    kind,
+    mode,
+    limitSec,
+    testName: session.testName,
+    total,
+    index,
+    answers,
+    eliminated,
+    unsureMap,
+    questions,
+    shuffledOrder: session.shuffledOrder || null,
+    optionShuffleMaps: session.optionShuffleMaps || null,
+    scoringOverride: session.scoringOverride || null,
+  };
+
+  const flushInProgress = () => {
+    const st = latestProgressRef.current;
+    if (!st?.sessionKey || finished.current) return;
+    const answeredN = Object.keys(st.answers || {}).filter((k) => !!st.answers[k]).length;
+    const flaggedIndices = [];
+    (st.questions || []).forEach((qq, i) => {
+      if (st.unsureMap?.[qq.id]) flaggedIndices.push(i);
+    });
+    const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt.current) / 1000));
+    if (answeredN === 0 && st.index === 0 && flaggedIndices.length === 0 && elapsedSeconds < 5) return;
+    actions.saveInProgressSession(st.sessionKey, {
+      testId: st.testId || null,
+      kind: st.kind || 'full',
+      mode: st.mode || 'study',
+      limitSec: st.limitSec || 0,
+      testName: st.testName || '',
+      questionIndex: st.index,
+      answeredCount: answeredN,
+      totalQuestions: st.total,
+      answers: st.answers,
+      eliminatedOptions: st.eliminated,
+      flaggedIndices,
+      elapsedSeconds,
+      shuffledOrder: st.shuffledOrder,
+      optionShuffleMaps: st.optionShuffleMaps,
+      scoringOverride: st.scoringOverride,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  useEffect(() => {
+    if (!sessionKey) return;
+    clearTimeout(sessionSaveTimer.current);
+    sessionSaveTimer.current = setTimeout(flushInProgress, 350);
+    return () => clearTimeout(sessionSaveTimer.current);
+  }, [sessionKey, index, answers, eliminated, unsureMap]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!sessionKey) return;
+    const id = setInterval(flushInProgress, 10000);
+    return () => {
+      clearInterval(id);
+      flushInProgress();
+    };
+  }, [sessionKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------------------------------------------------------------- actions
   const toggleFocus = (nextVal) => {
@@ -205,6 +351,8 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
   const doFinish = () => {
     if (finished.current) return;
     finished.current = true;
+    clearTimeout(sessionSaveTimer.current);
+    if (sessionKey) actions.clearInProgressSession(sessionKey);
     ttsEngine.stop();
     if (focusMode) {
       setFocusMode(false);
@@ -364,6 +512,16 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
     toast(nextStar ? t('starredAdded') : t('starredRemoved'));
   };
 
+  const toggleUnsureCurrent = () => {
+    playStep();
+    setUnsureMap((prevMap) => {
+      const next = { ...prevMap };
+      if (next[q.id]) delete next[q.id];
+      else next[q.id] = true;
+      return next;
+    });
+  };
+
   const toggleReadAloud = () => {
     if (!isTtsSupported()) {
       toast(t('ttsNotSupported'));
@@ -469,6 +627,7 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
     toggleHint,
     toggleNote,
     toggleStarCurrent,
+    toggleUnsureCurrent,
     toggleReadAloud,
     toggleFocus,
     focusMode,
@@ -512,6 +671,9 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
       } else if (k === 's' || k === 'S') {
         e.preventDefault();
         h.current.toggleStarCurrent();
+      } else if (k === 'm' || k === 'M') {
+        e.preventDefault();
+        h.current.toggleUnsureCurrent();
       } else if (k === 'n' || k === 'N') {
         e.preventDefault();
         h.current.toggleNote();
@@ -563,20 +725,26 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
   const mapCellClass = (qq, idx) => {
     const ans = answers[qq.id];
     const isCur = idx === index;
+    const isUnsure = !!unsureMap[qq.id];
     const ring = isCur
       ? isDark
         ? 'ring-2 ring-[#4285F4] ring-offset-1 ring-offset-[#18191C]'
         : 'ring-2 ring-[#1A73E8] ring-offset-1 ring-offset-[#FFFFFF]'
       : '';
+    const unsureBorder = isUnsure ? '!border-[#F59E0B] border-2' : '';
 
     if (ans) {
       if (study && qq.correct) {
         if (ans === qq.correct) {
-          return `${ring} ${isDark ? 'border-[#34A853] bg-[#132218] text-[#34A853]' : 'border-[#1E8E3E] bg-[#E6F4EA] text-[#1E8E3E]'}`;
+          return `${ring} ${unsureBorder} ${isDark ? 'border-[#34A853] bg-[#132218] text-[#34A853]' : 'border-[#1E8E3E] bg-[#E6F4EA] text-[#1E8E3E]'}`;
         }
-        return `${ring} ${isDark ? 'border-[#EA4335] bg-[#261517] text-[#EA4335]' : 'border-[#D93025] bg-[#FCE8E6] text-[#D93025]'}`;
+        return `${ring} ${unsureBorder} ${isDark ? 'border-[#EA4335] bg-[#261517] text-[#EA4335]' : 'border-[#D93025] bg-[#FCE8E6] text-[#D93025]'}`;
       }
-      return `${ring} ${isDark ? 'border-[#4285F4] bg-[#14233B] text-[#8AB4F8]' : 'border-[#1A73E8] bg-[#E8F0FE] text-[#1A73E8]'}`;
+      return `${ring} ${unsureBorder} ${isDark ? 'border-[#4285F4] bg-[#14233B] text-[#8AB4F8]' : 'border-[#1A73E8] bg-[#E8F0FE] text-[#1A73E8]'}`;
+    }
+
+    if (isUnsure) {
+      return `${ring} border-2 border-[#F59E0B] ${isDark ? 'bg-[#2A2310] text-[#FBBF24]' : 'bg-[#FEF3C7] text-[#B45309]'}`;
     }
 
     return `${ring} ${isDark ? 'border-[#2D2F33] bg-[#1E1F22] text-[#E8EAED] hover:border-[#4285F4]' : 'border-[#DADCE0] bg-[#FFFFFF] text-[#202124] hover:border-[#1A73E8]'}`;
@@ -598,17 +766,17 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
   );
 
   const ttsControls = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-none items-center gap-1.5">
       <button
         type="button"
         onClick={toggleReadAloud}
         title={`${t('readAloud')} (R)`}
-        className={`flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition-colors ${
+        className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition-colors ${
           ttsState.speaking ? c.selectedBox + ' ' + c.primaryText : c.outlineBtn
         }`}
       >
-        <IconVolume size={14} />
-        {!ttsState.speaking && <span className="hidden md:inline">{t('readAloud')}</span>}
+        <IconVolume size={14} className="flex-none" />
+        {!ttsState.speaking && <span className="hidden xl:inline">{t('readAloud')}</span>}
       </button>
       {ttsState.speaking && (
         <>
@@ -667,28 +835,63 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
         </button>
       </div>
 
+      {/* Optical Sheet Quick Filters */}
+      <div className={`flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5 ${c.border}`}>
+        {[
+          ['all', t('filterAll')],
+          ['blank', `${t('blankAnswer')} (${blankCount})`],
+          ['unsure', `${t('unsureMarker')} (${unsureCount})`],
+        ].map(([id, lbl]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              playClick();
+              setMapFilter(id);
+            }}
+            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+              mapFilter === id ? c.primaryBtn : c.outlineBtn
+            }`}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
       <div className="flex-1 overflow-y-auto p-4">
         <div className="grid grid-cols-5 gap-2">
-          {questions.map((qq, idx) => (
-            <button
-              key={qq.id}
-              type="button"
-              onClick={() => goTo(idx)}
-              className={`relative flex h-10 items-center justify-center rounded-xl border text-xs font-bold tabular-nums transition-all ${mapCellClass(
-                qq,
-                idx
-              )}`}
-            >
-              {idx + 1}
-              {qq.starred && (
-                <span
-                  title={t('starred')}
-                  style={{ backgroundColor: '#F59E0B' }}
-                  className="absolute right-1 top-1 h-2 w-2 rounded-full"
-                />
-              )}
-            </button>
-          ))}
+          {questions.map((qq, idx) => {
+            if (mapFilter === 'blank' && answers[qq.id]) return null;
+            if (mapFilter === 'unsure' && !unsureMap[qq.id]) return null;
+            return (
+              <button
+                key={qq.id}
+                type="button"
+                onClick={() => goTo(idx)}
+                className={`relative flex h-10 items-center justify-center rounded-xl border text-xs font-bold tabular-nums transition-all ${mapCellClass(
+                  qq,
+                  idx
+                )}`}
+              >
+                {idx + 1}
+                {unsureMap[qq.id] && (
+                  <span
+                    title={t('unsureMarker')}
+                    className="absolute left-1 top-1 text-[#F59E0B]"
+                  >
+                    <IconFlag size={9} />
+                  </span>
+                )}
+                {qq.starred && (
+                  <span
+                    title={t('starred')}
+                    style={{ backgroundColor: '#F59E0B' }}
+                    className="absolute right-1 top-1 h-2 w-2 rounded-full"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -712,6 +915,9 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
             <span className={`h-2.5 w-2.5 rounded-sm border ${c.border} ${c.card}`} /> {t('blankAnswer')}
           </span>
           <span className={`inline-flex items-center gap-1.5 ${c.sub}`}>
+            <span className="h-2.5 w-2.5 rounded-sm border-2 border-[#F59E0B]" /> {t('unsureMarker')}
+          </span>
+          <span className={`inline-flex items-center gap-1.5 ${c.sub}`}>
             <span style={{ backgroundColor: '#F59E0B' }} className="h-2.5 w-2.5 rounded-full" /> {t('starred')}
           </span>
         </div>
@@ -731,35 +937,89 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
         {/* top bar */}
         <div className={focusMode ? 'px-10 pt-6' : 'px-8 pt-5'}>
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className={`text-lg font-semibold tabular-nums ${c.text}`}>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className={`flex-none text-lg font-semibold tabular-nums ${c.text}`}>
                 {index + 1}/{total}
               </span>
-              {!focusMode && kind === 'retry' && <span className={`text-xs font-medium ${c.primaryText}`}>{t('reviewSession')}</span>}
-              {!focusMode && kind === 'mix' && <span className={`text-xs font-medium ${c.primaryText}`}>{t('mixExam')}</span>}
-              {!focusMode && kind === 'starred' && <span className={`text-xs font-medium ${c.primaryText}`}>{t('starred')}</span>}
-              {!focusMode && kind === 'mistakes' && <span className={`text-xs font-medium ${c.primaryText}`}>{t('mistakeBank')}</span>}
-              {!focusMode && (
-                <button
-                  type="button"
-                  onClick={toggleStarCurrent}
-                  title={q.starred ? `${t('unstarQuestion')} (S)` : `${t('starQuestion')} (S)`}
-                  className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
-                    q.starred
-                      ? isDark
-                        ? 'border-[#F59E0B] bg-[#2A2310] text-[#F59E0B]'
-                        : 'border-[#F59E0B] bg-[#FEF7E0] text-[#D97706]'
-                      : c.outlineBtn
-                  }`}
+              {/* Compact single-line folder path & test name breadcrumb chip */}
+              {headerBreadcrumb.title && (
+                <div
+                  title={headerBreadcrumb.fullTitle}
+                  className={`flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs md:max-w-[340px] ${c.card} ${c.border}`}
                 >
-                  {q.starred ? <IconStarFilled size={15} /> : <IconStar size={15} />}
-                </button>
+                  <span style={{ color: headerBreadcrumb.iconColor }} className="flex flex-none">
+                    <FolderIcon icon={headerBreadcrumb.icon} size={13} />
+                  </span>
+                  <span className="truncate">
+                    {headerBreadcrumb.folderPath && (
+                      <span className={c.sub}>{headerBreadcrumb.folderPath} › </span>
+                    )}
+                    <strong className={`font-semibold ${c.text}`}>{headerBreadcrumb.title}</strong>
+                  </span>
+                </div>
+              )}
+              {!focusMode && kind === 'retry' && (
+                <span className={`hidden flex-none text-xs font-medium lg:inline ${c.primaryText}`}>{t('reviewSession')}</span>
+              )}
+              {!focusMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleStarCurrent}
+                    title={q.starred ? `${t('unstarQuestion')} (S)` : `${t('starQuestion')} (S)`}
+                    className={`flex h-8 w-8 flex-none items-center justify-center rounded-full border transition-colors ${
+                      q.starred
+                        ? isDark
+                          ? 'border-[#F59E0B] bg-[#2A2310] text-[#F59E0B]'
+                          : 'border-[#F59E0B] bg-[#FEF7E0] text-[#D97706]'
+                        : c.outlineBtn
+                    }`}
+                  >
+                    {q.starred ? <IconStarFilled size={15} /> : <IconStar size={15} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleUnsureCurrent}
+                    title={`${t('unsureMarker')} (M)`}
+                    className={`flex h-8 w-8 flex-none items-center justify-center rounded-full border transition-colors ${
+                      unsureMap[q.id]
+                        ? isDark
+                          ? 'border-[#F59E0B] bg-[#2A2310] text-[#F59E0B]'
+                          : 'border-[#F59E0B] bg-[#FEF7E0] text-[#D97706]'
+                        : c.outlineBtn
+                    }`}
+                  >
+                    <IconFlag size={14} />
+                  </button>
+                </>
               )}
               {ttsControls}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-none items-center gap-1.5">
               {timer}
+              {/* Compact Font Size A- / A+ pill */}
+              <div className={`hidden h-9 items-center overflow-hidden rounded-full border sm:inline-flex ${c.border} ${c.card}`}>
+                <button
+                  type="button"
+                  disabled={fontIdx <= 0}
+                  onClick={() => stepFontSize(-1)}
+                  title={t('fontSizeDecrease')}
+                  className={`h-full px-2 text-xs font-bold disabled:opacity-30 ${c.ghostBtn}`}
+                >
+                  A-
+                </button>
+                <span className={`h-4 w-px ${isDark ? 'bg-[#2D2F33]' : 'bg-[#DADCE0]'}`} />
+                <button
+                  type="button"
+                  disabled={fontIdx >= QUIZ_FONT_STEPS.length - 1}
+                  onClick={() => stepFontSize(1)}
+                  title={t('fontSizeIncrease')}
+                  className={`h-full px-2 text-xs font-bold disabled:opacity-30 ${c.ghostBtn}`}
+                >
+                  A+
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -767,12 +1027,12 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
                   setMapOpen((v) => !v);
                 }}
                 title={`${t('questionMap')} (G)`}
-                className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors ${
+                className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition-colors ${
                   mapOpen ? c.primaryBtn : c.outlineBtn
                 }`}
               >
-                <IconGridMap size={15} />
-                <span className="hidden sm:inline">{t('questionMap')}</span>
+                <IconGridMap size={15} className="flex-none" />
+                <span className="hidden lg:inline">{t('questionMap')}</span>
               </button>
 
               {focusMode ? (
@@ -830,6 +1090,21 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
                         label: q.flagged ? t('unreportQuestion') : t('reportQuestion'),
                         icon: <IconFlag size={15} />,
                         onClick: toggleFlag,
+                      },
+                      {
+                        label: `${t('fontSizeIncrease')} (${fontStyle.label})`,
+                        icon: <span className="text-xs font-bold">A+</span>,
+                        onClick: () => stepFontSize(1),
+                      },
+                      {
+                        label: `${t('fontSizeDecrease')} (${fontStyle.label})`,
+                        icon: <span className="text-xs font-bold">A-</span>,
+                        onClick: () => stepFontSize(-1),
+                      },
+                      onOpenShortcuts && {
+                        label: `${t('shortcutsTitle')} (?)`,
+                        icon: <IconHelpCircle size={15} />,
+                        onClick: () => onOpenShortcuts?.(),
                       },
                       { label: t('settings'), icon: <IconSettings size={15} />, onClick: () => setModal({ type: 'settings' }) },
                       { divider: true },
@@ -924,11 +1199,11 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
                           />
                         )}
                         <div
-                          className={`text-[15px] leading-relaxed ${
+                          className={`${fontStyle.optionCls} ${
                             o.text ? c.text : `${c.sub} italic`
                           } ${isEliminated ? 'line-through' : ''}`}
                         >
-                          {o.text || (optImg ? '' : `[${t('containsImage')}]`)}
+                          {o.text ? <RichQuestionText text={o.text} /> : optImg ? '' : `[${t('containsImage')}]`}
                         </div>
                         {showFb && q.correct && chosen && isRight && (
                           <div className={`mt-2 flex items-center gap-1.5 text-sm font-bold ${c.correctText}`}>
@@ -1147,6 +1422,19 @@ export function QuizView({ session, onFinish, onExit, onRequestEnrich, onRequest
           editMode={!!modal.editMode}
           onClose={() => setModal(null)}
           onApply={(items, opts) => actions.mergeEnrichedQuestions(liveTest.id, items, opts)}
+          onRemoveHints={(scope) => {
+            const snap = actions.removeTestHints(liveTest.id, scope);
+            if (!snap) return;
+            toast(scope === 'all' ? t('hintsAndExplRemoved') : t('hintsOnlyRemoved'), {
+              duration: 6000,
+              actionLabel: t('undo'),
+              onAction: () => {
+                actions.restoreTestHints(liveTest.id, snap);
+                playStep();
+                toast(t('undoneToast'));
+              },
+            });
+          }}
         />
       )}
       {modal?.type === 'pdfCrop' && (

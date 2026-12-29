@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, session, shell } = require('electron');
 const store = require('./store.cjs');
 const {
   parsePdfDocument,
@@ -20,6 +20,7 @@ const {
 } = require('./ai.cjs');
 const { renderPdfPagesToPngs } = require('./pdf-render.cjs');
 const { createUpdater } = require('./updater.cjs');
+const { createPortalBrowserController } = require('./portal-browser.cjs');
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const isDev = !!DEV_URL;
@@ -31,26 +32,66 @@ const OVERLAY = {
 let win = null;
 let splashWin = null;
 let updater = null;
+let portalBrowser = null;
+let pendingTestPackPath = null;
 let revealDone = false;
 let rendererReady = false;
 let minTimerDone = false;
 const activeJobs = new Map();
+
+function extractTestPackArg(argv) {
+  for (const arg of argv || []) {
+    if (typeof arg === 'string' && /\.testpack$/i.test(arg) && fs.existsSync(arg)) {
+      return arg;
+    }
+  }
+  return null;
+}
+
+async function deliverTestPackFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  try {
+    const content = await fs.promises.readFile(filePath, 'utf8');
+    const payload = { fileName: path.basename(filePath), content };
+    if (win && !win.isDestroyed() && rendererReady) {
+      sendEvent('pack:opened', payload);
+    } else {
+      pendingTestPackPath = filePath;
+    }
+  } catch (err) {
+    console.warn('[testpack] Failed to read associated file:', err.message || err);
+  }
+}
 
 // Keep development data & API keys isolated from packaged Setup / Portable userData (%APPDATA%/Test)
 if (!app.isPackaged) {
   app.setPath('userData', path.join(app.getPath('appData'), 'Test-Dev'));
 }
 
+// Capture cold-start .testpack CLI argument
+const initialPackArg = extractTestPackArg(process.argv.slice(1));
+if (initialPackArg) pendingTestPackPath = initialPackArg;
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
     }
+    const packArg = extractTestPackArg(commandLine);
+    if (packArg) deliverTestPackFile(packArg);
   });
 }
+
+// macOS open-file association handler
+app.on('open-file', (event, filePath) => {
+  if (/\.testpack$/i.test(filePath || '')) {
+    event.preventDefault();
+    deliverTestPackFile(filePath);
+  }
+});
 
 function resolveIconFilePath(preferPng = false) {
   const names = preferPng ? ['icon.png', 'icon.ico'] : ['icon.ico', 'icon.png'];
@@ -154,7 +195,7 @@ function createWindow() {
     query: {
       theme: prefs.theme,
       lang: prefs.lang,
-      version: app.getVersion() || '1.7.0',
+      version: app.getVersion() || '1.8.0',
       icon: iconUrl,
     },
   });
@@ -245,9 +286,29 @@ app.whenReady().then(() => {
     sendStatus: (status) => sendEvent('update:status', status),
   });
 
+  portalBrowser = createPortalBrowserController({
+    store,
+    getIcon: resolveAppIcon,
+    onImportPdf: (payload) => {
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.focus();
+      }
+      sendEvent('portal:pdfCaptured', { ...payload, autoImport: true });
+    },
+    onNotifyCaptured: (payload) => {
+      sendEvent('portal:pdfCaptured', { ...payload, autoImport: false });
+    },
+  });
+
   createWindow();
 
-  // Silent startup update check ~3s after launch (ONLY when packaged & user hasn't disabled autoCheckUpdates)
+  // Rotating startup auto-backup (>6h old or modified data, max 5 snapshots, zero API keys)
+  setTimeout(() => {
+    store.maybeRunStartupAutoBackup().catch(() => {});
+  }, 4000);
+
+  // Silent startup update check ~3s after launch (when packaged & autoCheckUpdates !== false)
   if (app.isPackaged) {
     const prefs = store.readInitialPrefsSync();
     if (prefs.autoCheckUpdates !== false) {
@@ -305,11 +366,79 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
   }
 });
 
-// Auto-update IPC (Setup NSIS + Portable GitHub check)
-ipcMain.handle('update:info', () => updater?.getInfo() || { isPortable: false, isPackaged: app.isPackaged, currentVersion: app.getVersion() });
+// Auto-update IPC (checks GitHub Releases API; redirects users to https://karahan-code.github.io/Test/)
+ipcMain.handle('update:info', () => updater?.getInfo() || { isPortable: false, isPackaged: app.isPackaged, currentVersion: app.getVersion(), websiteUrl: 'https://karahan-code.github.io/Test/' });
 ipcMain.handle('update:check', () => updater?.checkForUpdates({ silent: false }) || { ok: false });
 ipcMain.handle('update:download', () => updater?.downloadUpdate() || { ok: false });
 ipcMain.handle('update:install', () => updater?.installUpdate() || { ok: false });
+
+// Consume any cold-start .testpack file opened via OS double-click
+ipcMain.handle('pack:consumePending', async () => {
+  if (!pendingTestPackPath || !fs.existsSync(pendingTestPackPath)) return null;
+  const p = pendingTestPackPath;
+  pendingTestPackPath = null;
+  try {
+    const content = await fs.promises.readFile(p, 'utf8');
+    return { fileName: path.basename(p), content };
+  } catch {
+    return null;
+  }
+});
+
+// Shareable Result Card PNG clipboard & file export
+ipcMain.handle('clipboard:writePng', (_e, dataUrl) => {
+  try {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      return { ok: false, error: 'Invalid PNG data URL' };
+    }
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (img.isEmpty()) return { ok: false, error: 'Empty image' };
+    clipboard.writeImage(img);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('file:savePng', async (_e, { defaultName, dataUrl }) => {
+  try {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      return { ok: false, error: 'Invalid image data' };
+    }
+    const res = await dialog.showSaveDialog(win || undefined, {
+      defaultPath: defaultName || 'Test-Result.png',
+      filters: [{ name: 'PNG Image (*.png)', extensions: ['png'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    const b64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    await fs.promises.writeFile(res.filePath, Buffer.from(b64, 'base64'));
+    return { ok: true, filePath: res.filePath };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// Rotating Auto-Backups (userData/backups/, max 5 snapshots, zero API keys)
+ipcMain.handle('backup:list', () => store.listAutoBackups());
+ipcMain.handle('backup:create', () => store.createAutoBackup());
+ipcMain.handle('backup:read', (_e, fileName) => store.readAutoBackup(fileName));
+ipcMain.handle('backup:openFolder', async () => {
+  const dir = store.backupsDir();
+  fs.mkdirSync(dir, { recursive: true });
+  await shell.openPath(dir);
+});
+
+// Isolated In-App Portal Browser ("Tarayıcıdan Al / From Browser")
+ipcMain.handle('portal:open', (_e, opts) => portalBrowser?.open(opts || {}) || { ok: false });
+ipcMain.handle('portal:readCapturedPdf', async (_e, filePath) => {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'File not found' };
+    const buf = await fs.promises.readFile(filePath);
+    return { ok: true, fileName: path.basename(filePath), filePath, data: new Uint8Array(buf) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
 
 // Focus / Fullscreen toggle
 ipcMain.handle('win:setFullScreen', (_e, flag) => {

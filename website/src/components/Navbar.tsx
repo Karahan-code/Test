@@ -30,6 +30,7 @@ export function Navbar({
     { href: '#demo', label: t.nav.demo },
     { href: '#gallery', label: t.nav.gallery },
     { href: '#download', label: t.nav.download },
+    { href: '#changelog', label: t.nav.changelog },
     { href: '#faq', label: t.nav.faq },
   ];
 

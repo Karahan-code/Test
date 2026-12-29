@@ -57,7 +57,7 @@ export function TestPackImportModal({ fileName, parsed, defaultFolderId = null, 
             </span>
             {summary.appVersion && <span className={`text-xs ${c.sub}`}>v{summary.appVersion}</span>}
           </div>
-          <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+          <div className={`grid gap-2 pt-1 text-center ${summary.courseCount > 0 ? 'grid-cols-4' : 'grid-cols-3'}`}>
             <div className={`rounded-xl border p-2.5 ${c.card} ${c.border}`}>
               <div className={`text-lg font-bold tabular-nums ${c.text}`}>{summary.folderCount}</div>
               <div className={`text-[11px] ${c.sub}`}>{t('folders')}</div>
@@ -70,6 +70,12 @@ export function TestPackImportModal({ fileName, parsed, defaultFolderId = null, 
               <div className={`text-lg font-bold tabular-nums ${c.primaryText}`}>{summary.questionCount}</div>
               <div className={`text-[11px] ${c.sub}`}>{t('question')}</div>
             </div>
+            {summary.courseCount > 0 && (
+              <div className={`rounded-xl border p-2.5 ${c.card} ${c.border}`}>
+                <div className={`text-lg font-bold tabular-nums ${c.correctText}`}>{summary.courseCount}</div>
+                <div className={`text-[11px] ${c.sub}`}>{t('coursesNav')}</div>
+              </div>
+            )}
           </div>
         </div>
 

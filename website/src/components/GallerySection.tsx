@@ -316,7 +316,7 @@ function SettingsMockupFallback({ lang }: { lang: Lang }) {
               <ShieldCheck size={16} className="text-[#34A853]" />
               <div>
                 <div className="text-xs font-bold text-[#E8EAED]">
-                  {tr ? 'Otomatik Güncellemeler · v1.7.0' : 'Auto-Updates · v1.7.0'}
+                  {tr ? 'Otomatik Güncellemeler · v1.8.0' : 'Auto-Updates · v1.8.0'}
                 </div>
                 <div className="text-[11px] text-[#9AA0A6]">
                   {tr
@@ -326,7 +326,7 @@ function SettingsMockupFallback({ lang }: { lang: Lang }) {
               </div>
             </div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2B4A7A] bg-[#14233B] px-3 py-1 text-[11px] font-semibold text-[#8AB4F8]">
-              <RefreshCw size={11} /> {tr ? 'Güncel (v1.7.0)' : 'Up to date (v1.7.0)'}
+              <RefreshCw size={11} /> {tr ? 'Güncel (v1.8.0)' : 'Up to date (v1.8.0)'}
             </span>
           </div>
         </div>

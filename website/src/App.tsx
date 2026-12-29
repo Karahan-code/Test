@@ -11,6 +11,7 @@ import { LiveDemoSection } from './components/LiveDemoSection';
 import { BentoFeaturesSection } from './components/BentoFeaturesSection';
 import { GallerySection } from './components/GallerySection';
 import { DownloadSection } from './components/DownloadSection';
+import { ChangelogSection } from './components/ChangelogSection';
 import { FaqFooterSection } from './components/FaqFooterSection';
 
 const THEME_KEY = 'test-web-theme';
@@ -116,7 +117,10 @@ export default function App() {
         {/* F. 3-Step Installation & Windows SmartScreen Visual Guide */}
         <DownloadSection palette={palette} t={t} release={release} />
 
-        {/* G. Animated FAQ Accordion, Final CTA & Minimalist Footer */}
+        {/* G. Live GitHub Releases Changelog */}
+        <ChangelogSection palette={palette} t={t} lang={lang} />
+
+        {/* H. Animated FAQ Accordion, Final CTA & Minimalist Footer */}
         <FaqFooterSection palette={palette} t={t} release={release} />
       </main>
     </div>

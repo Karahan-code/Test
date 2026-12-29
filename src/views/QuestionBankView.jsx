@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, ConfirmModal, Modal, TopControls } from '../components/ui';
 import { NavButtons } from '../components/NavButtons';
+import { RichQuestionText } from '../components/RichQuestionText';
 import {
   IconAlertCircle,
   IconBulb,
@@ -276,7 +277,7 @@ export function QuestionBankView({ kind, nav, onStartPractice, onStartFlashcards
                         )}
                       </div>
                       <p className={`whitespace-pre-line text-sm font-semibold leading-relaxed ${c.text}`}>
-                        {formatStemForDisplay(q.text)}
+                        <RichQuestionText text={formatStemForDisplay(q.text)} />
                       </p>
                       {q.userNote && (
                         <div className={`mt-2 inline-flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${c.warnBox}`}>
@@ -353,7 +354,7 @@ export function QuestionBankView({ kind, nav, onStartPractice, onStartFlashcards
                           >
                             <div className={c.text}>
                               <b className="mr-2">{o.key})</b>
-                              {o.text}
+                              <RichQuestionText text={o.text} />
                               {isRight && <span className={`ml-2 text-xs font-bold ${c.correctText}`}>✓ {t('correctAnswer')}</span>}
                             </div>
                             {q.optionImages?.[oi] && (

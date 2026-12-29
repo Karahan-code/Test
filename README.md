@@ -111,4 +111,17 @@ eklenecek v1.7.0
 4- Soldaki dropdown menüsünde birden fazla klasörlerin içeriği açılabilecek ve açılışı animasyonlu olacak.
 5- Soldaki dropdown menüsünde klasörlere özel iconlar seçilebilecek ve iconların rengi değiştirilebilecek.
 6-İstatistikler seçeneğini geliştirmek ve grafiğini her açılışta animasyonlu hale getirmek
+
+eklenecek v1.8.0
+1- Uygulamada yeni sürüm geline web sitesine yönlendirilecek.
+2- Web sitesi 404 hatasında github reposuna yönlendirilecek.
+3- İpucu düzenle kısmında ipucuları kaldır seçeneği olacak.
+4- Soruları çözerken hangi klasörün hangi testinde olduğumuz yukarıda belitrilecek.
+5- Sorudaki altı çizili sözcükler uygulamada altı çizili halde aynen geçecek.
+6- Bazı sorularda türkçe karakterler "ı,ş,ğ" gibi harflerin yerine farklı harfleri geliyor bu hata çözülecek.
+
+eklenecek v1.9.0
+1-Setup yükleme daha detaylandırılacak. "next next" olayı.
+2-Soru çözme sırasında kalem olacak. "kalem, fosforu kalem, silgi vb"
 -->
+

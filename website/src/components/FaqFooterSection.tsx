@@ -183,6 +183,13 @@ export function FaqFooterSection({ palette, t, release }: FaqFooterSectionProps)
               <Github size={13} /> {t.ctaFooter.links.github}
             </a>
             <a
+              href="#changelog"
+              style={{ color: palette.subText }}
+              className="hover:underline"
+            >
+              {t.ctaFooter.links.changelog}
+            </a>
+            <a
               href={`${GITHUB_URL}/releases`}
               target="_blank"
               rel="noopener noreferrer"

@@ -53,5 +53,24 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('nav:command', handler);
     return () => ipcRenderer.removeListener('nav:command', handler);
   },
+  onOpenedTestPack: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('pack:opened', handler);
+    return () => ipcRenderer.removeListener('pack:opened', handler);
+  },
+  consumePendingTestPack: () => ipcRenderer.invoke('pack:consumePending'),
+  writeClipboardPng: (dataUrl) => ipcRenderer.invoke('clipboard:writePng', dataUrl),
+  savePngFile: (payload) => ipcRenderer.invoke('file:savePng', payload),
+  listAutoBackups: () => ipcRenderer.invoke('backup:list'),
+  createAutoBackup: () => ipcRenderer.invoke('backup:create'),
+  readAutoBackup: (fileName) => ipcRenderer.invoke('backup:read', fileName),
+  openBackupsFolder: () => ipcRenderer.invoke('backup:openFolder'),
+  openPortalBrowser: (opts) => ipcRenderer.invoke('portal:open', opts),
+  onPortalPdfCaptured: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('portal:pdfCaptured', handler);
+    return () => ipcRenderer.removeListener('portal:pdfCaptured', handler);
+  },
+  readCapturedPdf: (filePath) => ipcRenderer.invoke('portal:readCapturedPdf', filePath),
   isElectron: true,
 });

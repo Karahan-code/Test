@@ -1,19 +1,18 @@
 import { useApp } from '../i18n';
-import { formatStemForDisplay } from '../utils';
+import { formatStemForDisplay, getQuizFontStyle } from '../utils';
+import { RichQuestionText } from './RichQuestionText';
 
 const ROMAN_ITEM_RE = /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-])\s+(.*)$/;
 const BULLET_OR_NUM_ITEM_RE = /^((?:\d{1,2})\s*[.)]|[•●▪▸\-–—])\s+(.*)$/;
 const ITEM_PREFIX_RE = /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[.)-]|(?:\d{1,2})\s*[.)]|[•●▪▸\-–—])\s+(.*)$/;
 
 /**
- * Renders question stems with whitespace-pre-line and comfortable line height.
- * When a question contains itemized lines (2+ Roman items like I./II./III. or bullet items • ...)
- * followed by a final question prompt, displays the items cleanly stacked line-by-line
- * in normal weight and keeps the final question sentence bold below a subtle gap.
- * Single-line historical names like "III. Selim dönemi..." stay normal bold headings!
+ * Renders question stems with whitespace-pre-line, safe inline rich formatting (<u> / <b>),
+ * 4-step font scaling (sm/md/lg/xl), and clean multi-line formatting for itemized Roman/bullet stems.
  */
-export function QuestionStem({ text, flagged, flagIcon }) {
-  const { c } = useApp();
+export function QuestionStem({ text, flagged, flagIcon, fontSize }) {
+  const { c, settings } = useApp();
+  const fs = getQuizFontStyle(fontSize || settings?.quizFontSize || 'md');
   const formatted = formatStemForDisplay(text);
   const paragraphs = formatted
     .split(/\n{2,}/)
@@ -29,9 +28,9 @@ export function QuestionStem({ text, flagged, flagIcon }) {
   // Single simple paragraph with no itemized list
   if (!hasItemizedLines && paragraphs.length <= 1) {
     return (
-      <h2 className={`mb-6 whitespace-pre-line text-[22px] font-bold leading-relaxed ${c.text}`}>
+      <h2 className={`mb-6 whitespace-pre-line font-bold ${fs.stemCls} ${c.text}`}>
         {flagged && flagIcon}
-        {formatted}
+        <RichQuestionText text={formatted} />
       </h2>
     );
   }
@@ -46,13 +45,13 @@ export function QuestionStem({ text, flagged, flagIcon }) {
 
         if (allItems) {
           return (
-            <div key={pIdx} className="space-y-1.5 text-[17px] font-normal leading-relaxed">
+            <div key={pIdx} className={`space-y-1.5 font-normal ${fs.stemItemCls}`}>
               {lines.map((ln, lIdx) => {
                 const m = ln.match(ITEM_PREFIX_RE);
                 if (!m) {
                   return (
                     <div key={lIdx} className="whitespace-pre-line">
-                      {ln}
+                      <RichQuestionText text={ln} />
                     </div>
                   );
                 }
@@ -60,7 +59,9 @@ export function QuestionStem({ text, flagged, flagIcon }) {
                   <div key={lIdx} className="flex items-baseline gap-2.5">
                     {pIdx === 0 && lIdx === 0 && flagged && flagIcon}
                     <span className={`min-w-[24px] flex-none font-semibold ${c.sub}`}>{m[1]}</span>
-                    <span className="flex-1 whitespace-pre-line">{m[2]}</span>
+                    <span className="flex-1 whitespace-pre-line">
+                      <RichQuestionText text={m[2]} />
+                    </span>
                   </div>
                 );
               })}
@@ -71,7 +72,7 @@ export function QuestionStem({ text, flagged, flagIcon }) {
         // Mixed paragraph containing some itemized lines
         if (lines.some((l) => isItemLine(l))) {
           return (
-            <div key={pIdx} className="space-y-1.5 text-[17px] leading-relaxed">
+            <div key={pIdx} className={`space-y-1.5 ${fs.stemItemCls}`}>
               {lines.map((ln, lIdx) => {
                 const m = isItemLine(ln) ? ln.match(ITEM_PREFIX_RE) : null;
                 if (m) {
@@ -79,7 +80,9 @@ export function QuestionStem({ text, flagged, flagIcon }) {
                     <div key={lIdx} className="flex items-baseline gap-2.5 font-normal">
                       {pIdx === 0 && lIdx === 0 && flagged && flagIcon}
                       <span className={`min-w-[24px] flex-none font-semibold ${c.sub}`}>{m[1]}</span>
-                      <span className="flex-1 whitespace-pre-line">{m[2]}</span>
+                      <span className="flex-1 whitespace-pre-line">
+                        <RichQuestionText text={m[2]} />
+                      </span>
                     </div>
                   );
                 }
@@ -87,10 +90,10 @@ export function QuestionStem({ text, flagged, flagIcon }) {
                 return (
                   <div
                     key={lIdx}
-                    className={`whitespace-pre-line ${isLastLine ? 'pt-2 text-[20px] font-bold leading-snug' : 'font-normal'}`}
+                    className={`whitespace-pre-line ${isLastLine ? `pt-2 font-bold ${fs.stemCls}` : 'font-normal'}`}
                   >
                     {pIdx === 0 && lIdx === 0 && flagged && flagIcon}
-                    {ln}
+                    <RichQuestionText text={ln} />
                   </div>
                 );
               })}
@@ -98,16 +101,16 @@ export function QuestionStem({ text, flagged, flagIcon }) {
           );
         }
 
-        // Final question prompt paragraph -> bold; preceding setup paragraph -> medium weight
+        // Regular prose paragraph: keep final prompt bold, preceding context slightly lighter if itemized exists
         return (
           <p
             key={pIdx}
             className={`whitespace-pre-line ${
-              isLast ? 'text-[20px] font-bold leading-snug' : 'text-[17px] font-normal leading-relaxed'
+              isLast || !hasItemizedLines ? `font-bold ${fs.stemCls}` : `font-normal ${fs.stemItemCls}`
             }`}
           >
             {pIdx === 0 && flagged && flagIcon}
-            {para}
+            <RichQuestionText text={para} />
           </p>
         );
       })}

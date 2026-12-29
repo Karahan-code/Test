@@ -142,6 +142,75 @@ export function ImportQueueProvider({ children }) {
     [api, aiConfig, aiEnabled, settings.parseMode, t, toast]
   );
 
+  const enqueueBuffer = useCallback(
+    async ({ data, fileName, sourcePdfPath = '', folderId = null, mode: forcedMode } = {}) => {
+      if (!data || !fileName) return null;
+      const mode = forcedMode || (settings.parseMode === 'ai' && aiEnabled ? 'ai' : 'local');
+      const jobId = uid();
+      const job = {
+        id: jobId,
+        fileName,
+        file: null,
+        sourcePdfPath,
+        folderId: folderId || null,
+        mode,
+        status: 'running',
+        stage: mode === 'ai' ? 'ai_extract' : 'reading',
+        progress: { current: 0, total: 1, done: 0 },
+        result: null,
+        error: '',
+        createdAt: Date.now(),
+      };
+
+      setJobs((prev) => [job, ...prev]);
+      toast(t('backgroundImportStarted', { name: fileName }));
+
+      (async () => {
+        try {
+          const res = await api.parsePdf({
+            jobId,
+            data,
+            fileName,
+            mode,
+            ai: mode === 'ai' ? aiConfig : null,
+            includeEnrich: mode === 'ai',
+          });
+          if (res?.cancelled) {
+            setJobs((prev) => prev.filter((j) => j.id !== jobId));
+            return;
+          }
+          if (!res?.ok) {
+            const msg =
+              res?.error === 'empty_pdf'
+                ? t('errEmptyPdf')
+                : `${t('errParse')} ${res?.detail || ''}`.trim();
+            setJobs((prev) =>
+              prev.map((j) => (j.id === jobId ? { ...j, status: 'error', error: msg } : j))
+            );
+            return;
+          }
+          setJobs((prev) =>
+            prev.map((j) => (j.id === jobId ? { ...j, status: 'ready', result: res } : j))
+          );
+          playComplete();
+          toast(t('importReadyToast', { name: res.title || fileName.replace(/\.pdf$/i, '') }));
+        } catch (err) {
+          if (!jobsRef.current.some((j) => j.id === jobId)) return;
+          setJobs((prev) =>
+            prev.map((j) =>
+              j.id === jobId
+                ? { ...j, status: 'error', error: `${t('errParse')} ${err.message || ''}`.trim() }
+                : j
+            )
+          );
+        }
+      })();
+
+      return jobId;
+    },
+    [api, aiConfig, aiEnabled, settings.parseMode, t, toast]
+  );
+
   const enqueueTestEnrich = useCallback(
     async (test, { mode = 'missing', onOpenSettings } = {}) => {
       if (!test?.questions?.length) return null;
@@ -253,12 +322,13 @@ export function ImportQueueProvider({ children }) {
       readyCount,
       enrichCount,
       enqueueFile,
+      enqueueBuffer,
       enqueueTestEnrich,
       cancelEnrichJob,
       cancelJob,
       removeJob,
     }),
-    [jobs, enrichJobs, runningCount, readyCount, enrichCount, enqueueFile, enqueueTestEnrich, cancelEnrichJob, cancelJob, removeJob]
+    [jobs, enrichJobs, runningCount, readyCount, enrichCount, enqueueFile, enqueueBuffer, enqueueTestEnrich, cancelEnrichJob, cancelJob, removeJob]
   );
 
   return <ImportQueueContext.Provider value={value}>{children}</ImportQueueContext.Provider>;

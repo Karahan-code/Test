@@ -26,7 +26,7 @@ export function isRouteValid(entry, db) {
   if (entry.view === 'editor') {
     return Boolean(db?.tests?.some((t) => t.id === entry.editTestId));
   }
-  return ['dashboard', 'starred', 'mistakes', 'stats', 'settings'].includes(entry.view);
+  return ['dashboard', 'starred', 'mistakes', 'stats', 'courses', 'settings'].includes(entry.view);
 }
 
 export function createInitialHistory(initialEntry = { view: 'dashboard', scope: { type: 'all' } }) {

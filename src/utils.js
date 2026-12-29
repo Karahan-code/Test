@@ -3,6 +3,193 @@ export const uid = () =>
 
 export const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
+/** Strips ONLY safe inline formatting tags (<u>, </u>, <b>, </b>) while keeping text intact. */
+export function stripInlineMarkup(text) {
+  return String(text || '').replace(/<\/?(?:u|b)>/gi, '');
+}
+
+/** 4-step Question Font Size preset map (explicit pixel classes for Quiz, Focus, Flashcards). */
+export const QUIZ_FONT_STEPS = ['sm', 'md', 'lg', 'xl'];
+
+export const QUIZ_FONT_STYLES = {
+  sm: {
+    label: '15px',
+    stemCls: 'text-[15px] leading-relaxed',
+    stemItemCls: 'text-[14px] leading-relaxed',
+    optionCls: 'text-[13.5px] leading-snug',
+    flashCls: 'text-[15px] leading-relaxed',
+  },
+  md: {
+    label: '17px',
+    stemCls: 'text-[17px] leading-relaxed',
+    stemItemCls: 'text-[15.5px] leading-relaxed',
+    optionCls: 'text-[15px] leading-snug',
+    flashCls: 'text-[17px] leading-relaxed',
+  },
+  lg: {
+    label: '19px',
+    stemCls: 'text-[19px] leading-relaxed',
+    stemItemCls: 'text-[17px] leading-relaxed',
+    optionCls: 'text-[16.5px] leading-snug',
+    flashCls: 'text-[19px] leading-relaxed',
+  },
+  xl: {
+    label: '22px',
+    stemCls: 'text-[22px] leading-relaxed',
+    stemItemCls: 'text-[19px] leading-relaxed',
+    optionCls: 'text-[18.5px] leading-snug',
+    flashCls: 'text-[21px] leading-relaxed',
+  },
+};
+
+export function getQuizFontStyle(step) {
+  return QUIZ_FONT_STYLES[step] || QUIZ_FONT_STYLES.md;
+}
+
+/**
+ * Deterministic option shuffle returning both the shuffled question AND a 1:1 permutation map
+ * (`origIdxByNewIdx`) so resuming an in-progress session restores the exact same option order.
+ */
+export function applyOptionOrder(question, origIdxByNewIdx) {
+  if (!question?.options?.length || question.isCancelled || !Array.isArray(origIdxByNewIdx)) return question;
+  if (origIdxByNewIdx.length !== question.options.length) return question;
+  const origImages = question.optionImages || {};
+  let nextCorrect = null;
+  const nextImages = {};
+  const options = origIdxByNewIdx.map((origIdx, newIdx) => {
+    const o = question.options[origIdx] || { key: LETTERS[newIdx], text: '', explanation: '' };
+    const key = LETTERS[newIdx] || String.fromCharCode(65 + newIdx);
+    if (o.key === question.correct) nextCorrect = key;
+    const img = origImages[origIdx] || origImages[String(origIdx)] || '';
+    if (img) nextImages[newIdx] = img;
+    return { key, text: o.text, explanation: o.explanation || '' };
+  });
+  return { ...question, options, optionImages: nextImages, correct: nextCorrect };
+}
+
+/**
+ * Smart Batch PDF Auto-Router:
+ * Turkish-normalizes PDF filenames against existing course root folders and exam-period subfolders
+ * (Vize / Ara Sınav, Final / Dönem Sonu, Yaz Okulu, Bütünleme / Tek Ders).
+ */
+export function routeBatchPdfFiles(fileNames = [], folders = [], defaultFolderId = null) {
+  const norm = (str) =>
+    String(str || '')
+      .normalize('NFC')
+      .replace(/İ/g, 'i')
+      .replace(/I/g, 'ı')
+      .toLocaleLowerCase('tr-TR')
+      .replace(/ı/g, 'i')
+      .replace(/ğ/g, 'g')
+      .replace(/ü/g, 'u')
+      .replace(/ş/g, 's')
+      .replace(/ö/g, 'o')
+      .replace(/ç/g, 'c')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const EXAM_SLOTS = [
+    { key: 'vize', aliases: ['vize', 'ara sinav', 'arasinav', 'guz ara', 'bahar ara', 'ara', 'midterm'] },
+    { key: 'final', aliases: ['final', 'donem sonu', 'donemsonu', 'guz donem sonu', 'bahar donem sonu'] },
+    { key: 'yaz', aliases: ['yaz okulu', 'yazokulu', 'yaz', 'summer'] },
+    { key: 'butunleme', aliases: ['butunleme', 'tek ders', 'tekders', 'makeup', 'resit'] },
+  ];
+
+  const detectSlot = (n) => {
+    for (const slot of EXAM_SLOTS) {
+      if (slot.aliases.some((a) => n.includes(a))) return slot.key;
+    }
+    return null;
+  };
+
+  const roots = (folders || []).filter((f) => !f.parentId && !f.isDefault);
+  const childrenByParent = new Map();
+  for (const f of folders || []) {
+    if (!f.parentId) continue;
+    const arr = childrenByParent.get(f.parentId) || [];
+    arr.push(f);
+    childrenByParent.set(f.parentId, arr);
+  }
+
+  return fileNames.map((fileName) => {
+    const base = String(fileName || '').replace(/\.pdf$/i, '');
+    const nf = norm(base);
+    const fTokens = new Set(nf.split(' ').filter((w) => w.length >= 2));
+
+    let bestRoot = null;
+    let bestScore = 0;
+    for (const r of roots) {
+      const nr = norm(r.name);
+      if (!nr) continue;
+      let sc = 0;
+      if (nf.includes(nr) && nr.length >= 3) {
+        sc = 100 + nr.length;
+      } else {
+        const rTokens = nr.split(' ').filter((w) => w.length >= 2);
+        let hits = 0;
+        for (const rt of rTokens) {
+          if (fTokens.has(rt) || (rt.length >= 4 && nf.includes(rt))) hits++;
+        }
+        // Check initials acronym (e.g., "İçerik Yönetim Sistemi" -> "iys")
+        const initials = nr
+          .split(' ')
+          .filter(Boolean)
+          .map((w) => w[0])
+          .join('');
+        if (initials.length >= 2 && fTokens.has(initials)) {
+          sc = Math.max(sc, 85 + initials.length);
+        }
+        if (rTokens.length > 0 && hits > 0) {
+          const ratio = hits / rTokens.length;
+          if (ratio >= 0.5 || hits >= 2) sc = Math.max(sc, Math.round(ratio * 80) + hits * 10);
+        }
+      }
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestRoot = r;
+      }
+    }
+
+    const slot = detectSlot(nf);
+    let targetFolderId = defaultFolderId || null;
+    let matchedLabel = '';
+    let confidence = 'none';
+
+    if (bestRoot) {
+      targetFolderId = bestRoot.id;
+      matchedLabel = bestRoot.name;
+      confidence = bestScore >= 85 ? 'high' : 'medium';
+
+      if (slot) {
+        const subs = childrenByParent.get(bestRoot.id) || [];
+        const matchSub = subs.find((s) => detectSlot(norm(s.name)) === slot);
+        if (matchSub) {
+          targetFolderId = matchSub.id;
+          matchedLabel = `${bestRoot.name} › ${matchSub.name}`;
+          confidence = 'high';
+        }
+      }
+    } else if (slot && defaultFolderId) {
+      // Check if defaultFolderId itself has a matching exam subfolder
+      const subs = childrenByParent.get(defaultFolderId) || [];
+      const matchSub = subs.find((s) => detectSlot(norm(s.name)) === slot);
+      if (matchSub) {
+        targetFolderId = matchSub.id;
+        matchedLabel = matchSub.name;
+        confidence = 'medium';
+      }
+    }
+
+    return {
+      fileName,
+      targetFolderId,
+      matchedLabel,
+      slot,
+      confidence,
+    };
+  });
+}
+
 export const DEFAULT_FOLDER_COLOR = '#4285F4';
 
 export const FOLDER_COLORS = [

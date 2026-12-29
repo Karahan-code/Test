@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Test — Portal Browser</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        font-family: 'Segoe UI Variable Text', 'Segoe UI', Inter, system-ui, sans-serif;
+        background: #18191C;
+        color: #E8EAED;
+        user-select: none;
+      }
+      body.light {
+        background: #FFFFFF;
+        color: #202124;
+      }
+      .bar {
+        display: flex;
+        flex-direction: column;
+        border-bottom: 1px solid #2D2F33;
+      }
+      body.light .bar {
+        border-bottom-color: #DADCE0;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 10px;
+        height: 46px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 30px;
+        padding: 0 9px;
+        border-radius: 8px;
+        border: 1px solid #2D2F33;
+        background: #1E1F22;
+        color: #E8EAED;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .btn:hover:not(:disabled) { background: #2A2D33; }
+      .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+      body.light .btn {
+        border-color: #DADCE0;
+        background: #F8F9FA;
+        color: #202124;
+      }
+      body.light .btn:hover:not(:disabled) { background: #E8EAED; }
+      .btn-primary {
+        background: #4285F4;
+        border-color: #4285F4;
+        color: #FFFFFF;
+      }
+      .btn-primary:hover:not(:disabled) { background: #5A95F5; }
+      body.light .btn-primary {
+        background: #1A73E8;
+        border-color: #1A73E8;
+        color: #FFFFFF;
+      }
+      .btn-green {
+        background: #34A853;
+        border-color: #34A853;
+        color: #FFFFFF;
+      }
+      .btn-green:hover:not(:disabled) { background: #2E9549; }
+      body.light .btn-green {
+        background: #1E8E3E;
+        border-color: #1E8E3E;
+        color: #FFFFFF;
+      }
+      .url-input {
+        flex: 1;
+        min-width: 140px;
+        height: 30px;
+        border-radius: 8px;
+        border: 1px solid #2D2F33;
+        background: #131314;
+        color: #E8EAED;
+        padding: 0 10px;
+        font-size: 12px;
+        outline: none;
+        user-select: text;
+      }
+      .url-input:focus { border-color: #4285F4; }
+      body.light .url-input {
+        border-color: #DADCE0;
+        background: #F8F9FA;
+        color: #202124;
+      }
+      body.light .url-input:focus { border-color: #1A73E8; }
+      .bookmarks {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px 7px;
+        height: 34px;
+        overflow-x: auto;
+      }
+      .bm {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 999px;
+        border: 1px solid #2D2F33;
+        background: #1E1F22;
+        color: #E8EAED;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        flex: none;
+      }
+      .bm:hover { border-color: #4285F4; }
+      body.light .bm {
+        border-color: #DADCE0;
+        background: #F1F3F4;
+        color: #202124;
+      }
+      .bm-x {
+        color: #9AA0A6;
+        font-size: 11px;
+        padding-left: 2px;
+      }
+      .bm-x:hover { color: #EA4335; }
+      .banner {
+        display: none;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 12px;
+        height: 46px;
+        background: #132218;
+        border-top: 1px solid #1F4D2E;
+        color: #E8EAED;
+        font-size: 12px;
+      }
+      body.light .banner {
+        background: #E6F4EA;
+        border-top-color: #B7DFC4;
+        color: #202124;
+      }
+      .banner.show { display: flex; }
+      .banner-title {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 600;
+      }
+      .sel {
+        height: 28px;
+        max-width: 210px;
+        border-radius: 8px;
+        border: 1px solid #2D2F33;
+        background: #131314;
+        color: #E8EAED;
+        padding: 0 8px;
+        font-size: 11px;
+        outline: none;
+      }
+      body.light .sel {
+        border-color: #DADCE0;
+        background: #FFFFFF;
+        color: #202124;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <div class="row">
+        <button id="btn-back" class="btn" title="Back">←</button>
+        <button id="btn-fwd" class="btn" title="Forward">→</button>
+        <button id="btn-reload" class="btn" title="Reload">↻</button>
+        <input id="url-input" class="url-input" type="text" spellcheck="false" />
+        <button id="btn-capture" class="btn btn-primary"></button>
+        <button id="btn-ext" class="btn" title="Open in browser">↗</button>
+      </div>
+      <div id="bookmarks" class="bookmarks"></div>
+      <div id="banner" class="banner">
+        <span id="banner-text" class="banner-title"></span>
+        <select id="folder-select" class="sel"></select>
+        <button id="btn-import" class="btn btn-green"></button>
+        <button id="btn-dismiss" class="btn">✕</button>
+      </div>
+    </div>
+
+    <script>
+      let lang = 'tr';
+      let bookmarks = [];
+      let folders = [];
+      let currentUrl = '';
+      let currentTitle = '';
+      let captured = null;
+
+      const STR = {
+        tr: {
+          capture: 'Bu sayfayı PDF yap',
+          capturing: 'PDF oluşturuluyor…',
+          addBm: '+ Yer imi ekle',
+          capturedPrefix: 'PDF yakalandı: ',
+          importBtn: 'İçe aktar ve dönüştür',
+          noFolder: 'Klasörsüz',
+          extTip: 'Dış tarayıcıda aç',
+        },
+        en: {
+          capture: 'Capture Page as PDF',
+          capturing: 'Capturing PDF…',
+          addBm: '+ Add bookmark',
+          capturedPrefix: 'PDF captured: ',
+          importBtn: 'Import & Convert',
+          noFolder: 'Unfiled',
+          extTip: 'Open in external browser',
+        },
+      };
+      const t = (k) => (STR[lang] || STR.en)[k] || k;
+
+      const elBack = document.getElementById('btn-back');
+      const elFwd = document.getElementById('btn-fwd');
+      const elReload = document.getElementById('btn-reload');
+      const elUrl = document.getElementById('url-input');
+      const elCapture = document.getElementById('btn-capture');
+      const elExt = document.getElementById('btn-ext');
+      const elBms = document.getElementById('bookmarks');
+      const elBanner = document.getElementById('banner');
+      const elBannerText = document.getElementById('banner-text');
+      const elFolderSel = document.getElementById('folder-select');
+      const elImport = document.getElementById('btn-import');
+      const elDismiss = document.getElementById('btn-dismiss');
+
+      function renderBookmarks() {
+        elBms.innerHTML = '';
+        for (let i = 0; i < bookmarks.length; i++) {
+          const bm = bookmarks[i];
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'bm';
+          pill.title = bm.url;
+          const lbl = document.createElement('span');
+          lbl.textContent = bm.title;
+          pill.appendChild(lbl);
+          pill.addEventListener('click', () => window.portalApi.navigate(bm.url));
+
+          const del = document.createElement('span');
+          del.className = 'bm-x';
+          del.textContent = '×';
+          del.addEventListener('click', (e) => {
+            e.stopPropagation();
+            bookmarks = bookmarks.filter((_, idx) => idx !== i);
+            renderBookmarks();
+            window.portalApi.saveBookmarks(bookmarks);
+          });
+          pill.appendChild(del);
+          elBms.appendChild(pill);
+        }
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'bm';
+        addBtn.textContent = t('addBm');
+        addBtn.addEventListener('click', () => {
+          if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) return;
+          let host = currentUrl;
+          try { host = new URL(currentUrl).hostname.replace(/^www\./, ''); } catch {}
+          const title = (currentTitle || host).slice(0, 26);
+          if (!bookmarks.some((b) => b.url === currentUrl)) {
+            bookmarks = [...bookmarks, { title, url: currentUrl }];
+            renderBookmarks();
+            window.portalApi.saveBookmarks(bookmarks);
+          }
+        });
+        elBms.appendChild(addBtn);
+      }
+
+      function renderFolders(selectedId) {
+        elFolderSel.innerHTML = '';
+        const opt0 = document.createElement('option');
+        opt0.value = '';
+        opt0.textContent = t('noFolder');
+        elFolderSel.appendChild(opt0);
+        for (const f of folders) {
+          const opt = document.createElement('option');
+          opt.value = f.id;
+          opt.textContent = f.path || f.name;
+          elFolderSel.appendChild(opt);
+        }
+        elFolderSel.value = selectedId || '';
+      }
+
+      function applyState(st) {
+        if (!st) return;
+        if (st.theme === 'light') document.body.classList.add('light');
+        else document.body.classList.remove('light');
+        if (st.lang) lang = st.lang === 'tr' ? 'tr' : 'en';
+        elCapture.textContent = t('capture');
+        elExt.title = t('extTip');
+        elImport.textContent = t('importBtn');
+        if (Array.isArray(st.bookmarks)) {
+          bookmarks = st.bookmarks;
+          renderBookmarks();
+        }
+        if (Array.isArray(st.folders)) {
+          folders = st.folders;
+          renderFolders(st.activeFolderId || '');
+        }
+        if (typeof st.url === 'string') {
+          currentUrl = st.url;
+          if (document.activeElement !== elUrl) elUrl.value = st.url;
+        }
+        if (typeof st.title === 'string') currentTitle = st.title;
+        elBack.disabled = !st.canGoBack;
+        elFwd.disabled = !st.canGoForward;
+      }
+
+      elBack.addEventListener('click', () => window.portalApi.back());
+      elFwd.addEventListener('click', () => window.portalApi.forward());
+      elReload.addEventListener('click', () => window.portalApi.reload());
+      elExt.addEventListener('click', () => window.portalApi.openExternal());
+      elUrl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          window.portalApi.navigate(elUrl.value.trim());
+          elUrl.blur();
+        }
+      });
+      elCapture.addEventListener('click', async () => {
+        elCapture.disabled = true;
+        elCapture.textContent = t('capturing');
+        try {
+          await window.portalApi.capturePagePdf(elFolderSel.value || null);
+        } finally {
+          elCapture.disabled = false;
+          elCapture.textContent = t('capture');
+        }
+      });
+      elImport.addEventListener('click', async () => {
+        if (!captured) return;
+        await window.portalApi.importCaptured({
+          filePath: captured.filePath,
+          fileName: captured.fileName,
+          folderId: elFolderSel.value || null,
+        });
+        captured = null;
+        elBanner.classList.remove('show');
+        await window.portalApi.dismissBanner();
+      });
+      elDismiss.addEventListener('click', async () => {
+        captured = null;
+        elBanner.classList.remove('show');
+        await window.portalApi.dismissBanner();
+      });
+
+      window.portalApi.onState(applyState);
+      window.portalApi.onCaptured((info) => {
+        captured = info;
+        if (Array.isArray(info.folders)) folders = info.folders;
+        renderFolders(info.suggestedFolderId || '');
+        elBannerText.textContent = t('capturedPrefix') + info.fileName;
+        elBanner.classList.add('show');
+      });
+      window.portalApi.getInit().then(applyState);
+    </script>
+  </body>
+</html>

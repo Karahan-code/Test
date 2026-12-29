@@ -1,12 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, Modal } from './ui';
-import { IconCheck, IconChevron, IconCopy, IconFileText, IconSearch } from './Icons';
+import { IconCheck, IconChevron, IconCopy, IconFileText, IconSearch, IconTrash } from './Icons';
 import { buildManualPromptTemplate, parseManualHintText, serializeHintsToText } from '../textHintParser';
 import { getTestHintCoverage } from '../utils';
 import { playClick, playComplete } from '../sound';
 
-export function ManualTextImportModal({ title, questions, editMode: forcedEditMode, onApply, onClose }) {
+export function ManualTextImportModal({ title, questions, editMode: forcedEditMode, onApply, onRemoveHints, onClose }) {
   const { c, t, lang, toast } = useApp();
   const hasExisting = useMemo(() => getTestHintCoverage({ questions }).hasAny, [questions]);
   const isEditMode = forcedEditMode !== undefined ? forcedEditMode : hasExisting;
@@ -16,6 +16,7 @@ export function ManualTextImportModal({ title, questions, editMode: forcedEditMo
   const [showMismatches, setShowMismatches] = useState(false);
   const [copied, setCopied] = useState(false);
   const [findText, setFindText] = useState('');
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const textareaRef = useRef(null);
 
   const parsed = useMemo(() => parseManualHintText(raw, questions || []), [raw, questions]);
@@ -78,14 +79,30 @@ export function ManualTextImportModal({ title, questions, editMode: forcedEditMo
       width="max-w-3xl"
       onClose={onClose}
       footer={
-        <>
-          <Btn kind="outline" onClick={onClose}>
-            {t('cancel')}
-          </Btn>
-          <Btn onClick={apply} disabled={parsed.matchedCount === 0}>
-            <IconCheck size={15} /> {t('applyTextImport', { n: parsed.matchedCount })}
-          </Btn>
-        </>
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div>
+            {hasExisting && onRemoveHints && (
+              <Btn
+                kind="outline"
+                onClick={() => {
+                  playClick();
+                  setConfirmRemove((v) => !v);
+                }}
+                className={c.dangerText}
+              >
+                <IconTrash size={14} /> {t('removeHintsBtn')}
+              </Btn>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Btn kind="outline" onClick={onClose}>
+              {t('cancel')}
+            </Btn>
+            <Btn onClick={apply} disabled={parsed.matchedCount === 0}>
+              <IconCheck size={15} /> {t('applyTextImport', { n: parsed.matchedCount })}
+            </Btn>
+          </div>
+        </div>
       }
     >
       <div className="space-y-4">
@@ -175,6 +192,38 @@ export function ManualTextImportModal({ title, questions, editMode: forcedEditMo
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {confirmRemove && hasExisting && onRemoveHints && (
+          <div className={`pop rounded-xl border p-3.5 space-y-2.5 ${c.wrongBox}`}>
+            <div className={`text-xs font-bold ${c.dangerText}`}>{t('removeHintsConfirmTitle')}</div>
+            <p className={`text-xs ${c.sub}`}>{t('removeHintsPreserveNotes')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Btn
+                kind="outline"
+                className="!px-3 !py-1.5 text-xs"
+                onClick={() => {
+                  onRemoveHints('hints_only');
+                  onClose();
+                }}
+              >
+                {t('removeHintsOnlyBtn')}
+              </Btn>
+              <Btn
+                kind="danger"
+                className="!px-3 !py-1.5 text-xs"
+                onClick={() => {
+                  onRemoveHints('all');
+                  onClose();
+                }}
+              >
+                <IconTrash size={13} /> {t('removeHintsAndExplBtn')}
+              </Btn>
+              <Btn kind="outline" className="!px-3 !py-1.5 text-xs" onClick={() => setConfirmRemove(false)}>
+                {t('cancel')}
+              </Btn>
+            </div>
           </div>
         )}
 

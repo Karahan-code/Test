@@ -6,16 +6,19 @@ import { getAvailableVoices, isTtsSupported, TTS_SPEEDS } from '../tts';
 import { Btn, ConfirmModal, TopControls } from '../components/ui';
 import { NavButtons } from '../components/NavButtons';
 import { ModelSelector } from '../components/ModelSelector';
-import { playClick } from '../sound';
-import { formatDateTime } from '../utils';
+import { playClick, playComplete } from '../sound';
+import { formatDateTime, QUIZ_FONT_STEPS, QUIZ_FONT_STYLES } from '../utils';
 import {
   IconArrowUpCircle,
   IconCheck,
   IconDownload,
+  IconExternalLink,
   IconEye,
   IconFolderOpen,
+  IconHistory,
   IconMoon,
   IconRefresh,
+  IconShieldCheck,
   IconSun,
   IconTrash,
   IconUpload,
@@ -58,10 +61,10 @@ function Seg({ options, value, onChange }) {
 export function SettingsPanel({
   onExportFullBackup,
   onImportBackup,
+  onRestoreAutoBackup,
   updateStatus,
   onCheckUpdates,
-  onDownloadUpdate,
-  onInstallUpdate,
+  onOpenUpdateWebsite,
 } = {}) {
   const { c, t, settings, actions, themeName, lang, setTheme, setLang, api, aiEnabled, toast } = useApp();
   const [showKey, setShowKey] = useState(false);
@@ -70,9 +73,11 @@ export function SettingsPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [liveModels, setLiveModels] = useState({});
   const [dataPath, setDataPath] = useState('');
-  const [appVersion, setAppVersion] = useState('1.7.0');
+  const [appVersion, setAppVersion] = useState('1.8.0');
   const [confirmClearKeys, setConfirmClearKeys] = useState(false);
   const [voices, setVoices] = useState(() => getAvailableVoices());
+  const [backups, setBackups] = useState([]);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const soundEnabled = settings.soundEnabled !== false;
   const soundVolume = typeof settings.soundVolume === 'number' ? settings.soundVolume : 40;
@@ -100,10 +105,48 @@ export function SettingsPanel({
 
   const inputCls = `w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none ${c.input}`;
 
+  const loadBackups = useCallback(async () => {
+    if (!api.listAutoBackups) return;
+    try {
+      const r = await api.listAutoBackups();
+      if (Array.isArray(r)) setBackups(r);
+      else if (r?.ok && Array.isArray(r.backups)) setBackups(r.backups);
+    } catch {
+      /* ignore */
+    }
+  }, [api]);
+
   useEffect(() => {
     api.getDataPath?.().then((p) => p && setDataPath(p));
     api.getAppVersion?.().then((v) => v && setAppVersion(v));
-  }, [api]);
+    loadBackups();
+  }, [api, loadBackups]);
+
+  const handleCreateAutoBackup = async () => {
+    if (!api.createAutoBackup) return;
+    setBackupBusy(true);
+    try {
+      const r = await api.createAutoBackup();
+      if (r?.ok) {
+        playComplete();
+        toast(t('autoBackupCreatedToast'));
+        if (Array.isArray(r.list)) setBackups(r.list);
+        else await loadBackups();
+      }
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreSnapshot = async (name) => {
+    if (!api.readAutoBackup || !onRestoreAutoBackup) return;
+    const r = await api.readAutoBackup(name);
+    if (r?.ok && r.content) {
+      onRestoreAutoBackup(r.content, name);
+    } else {
+      toast(t('packInvalidToast'));
+    }
+  };
 
   // Populate OS speech voices asynchronously (Chromium fires voiceschanged)
   useEffect(() => {
@@ -196,9 +239,8 @@ export function SettingsPanel({
   const isSelectedPdf = selectedModelMeta ? selectedModelMeta.capability === 'pdf' : providerId === 'gemini';
 
   const isCheckingUpdates = updateStatus?.state === 'checking';
-  const isDownloadingUpdate = updateStatus?.state === 'downloading';
-  const isPortableUpdate = updateStatus?.isPortable || !updateStatus?.canAutoInstall;
   const lastChecked = updateStatus?.checkedAt || settings.lastUpdateCheck;
+  const quizFontSize = settings.quizFontSize || 'md';
 
   return (
     <div className="space-y-5">
@@ -230,6 +272,24 @@ export function SettingsPanel({
                 { id: 'en', label: 'English' },
                 { id: 'tr', label: 'Türkçe' },
               ]}
+            />
+          </div>
+        </div>
+
+        {/* Question Font Size (A- / A+) */}
+        <div className={`border-t pt-4 ${c.border}`}>
+          <div className={`mb-2 text-xs font-medium ${c.sub}`}>{t('quizFontSizeLabel')}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Seg
+              value={quizFontSize}
+              onChange={(v) => {
+                playClick();
+                actions.setSettings({ quizFontSize: v });
+              }}
+              options={QUIZ_FONT_STEPS.map((step) => ({
+                id: step,
+                label: `${t(`fontSize_${step}`)} (${QUIZ_FONT_STYLES[step].label})`,
+              }))}
             />
           </div>
         </div>
@@ -639,10 +699,63 @@ export function SettingsPanel({
               <p className={`text-xs ${c.sub}`}>{t('packZeroKeysNote')}</p>
             </div>
           )}
+
+          {/* Rotating Local Auto-Backups (max 5 snapshots, zero API keys) */}
+          {api.isElectron && (
+            <div className={`space-y-3 border-t pt-4 ${c.border}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className={`flex items-center gap-1.5 text-sm font-semibold ${c.text}`}>
+                    <IconShieldCheck size={15} className={c.correctText} /> {t('autoBackupsTitle')}
+                  </div>
+                  <p className={`mt-0.5 text-xs ${c.sub}`}>{t('autoBackupsDesc')}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Btn kind="outline" className="!px-3 !py-1.5 text-xs" disabled={backupBusy} onClick={handleCreateAutoBackup}>
+                    <IconHistory size={13} /> {t('backupNowBtn')}
+                  </Btn>
+                  <Btn kind="outline" className="!px-3 !py-1.5 text-xs" onClick={() => api.openBackupsFolder?.()}>
+                    <IconFolderOpen size={13} /> {t('openBackupsFolderBtn')}
+                  </Btn>
+                </div>
+              </div>
+
+              {backups.length === 0 ? (
+                <p className={`text-xs ${c.sub}`}>{t('autoBackupsEmpty')}</p>
+              ) : (
+                <div className={`divide-y overflow-hidden rounded-xl border ${c.border} ${c.bg} ${c.divide}`}>
+                  {backups.map((bk) => (
+                    <div key={bk.fileName} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`font-semibold ${c.text}`}>{formatDateTime(bk.date, lang)}</span>
+                          <span className={`tabular-nums ${c.sub}`}>
+                            {Math.max(1, Math.round((bk.size || 0) / 1024))} KB
+                          </span>
+                        </div>
+                        <div className={`mt-0.5 ${c.sub}`}>
+                          {t('autoBackupCounts', {
+                            folders: bk.folderCount || 0,
+                            tests: bk.testCount || 0,
+                            courses: bk.courseCount || 0,
+                          })}
+                        </div>
+                      </div>
+                      {onRestoreAutoBackup && (
+                        <Btn kind="outline" className="!px-3 !py-1 text-xs" onClick={() => handleRestoreSnapshot(bk.fileName)}>
+                          {t('restoreSnapshotBtn')}
+                        </Btn>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </Section>
       )}
 
-      {/* Updates Card (GitHub Releases) */}
+      {/* Updates Card (Website Redirect + GitHub Releases check) */}
       <Section title={t('updatesSection')} desc={t('updatesDesc')}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1 text-xs">
@@ -662,65 +775,50 @@ export function SettingsPanel({
 
           <div className="flex flex-wrap items-center gap-2">
             {onCheckUpdates && (
-              <Btn kind="outline" disabled={isCheckingUpdates || isDownloadingUpdate} onClick={onCheckUpdates}>
+              <Btn kind="outline" disabled={isCheckingUpdates} onClick={onCheckUpdates}>
                 <IconRefresh size={14} className={isCheckingUpdates ? 'spin' : ''} />
                 {isCheckingUpdates ? t('checkingUpdates') : t('checkUpdatesBtn')}
               </Btn>
             )}
             {updateStatus?.state === 'available' && (
-              isPortableUpdate ? (
-                <Btn onClick={() => api.openExternal?.(updateStatus.releaseUrl)}>
-                  <IconDownload size={14} /> {t('downloadFromGithub')}
-                </Btn>
-              ) : (
-                <Btn onClick={onDownloadUpdate}>
-                  <IconDownload size={14} /> {t('downloadAndUpdate')}
-                </Btn>
-              )
-            )}
-            {updateStatus?.state === 'downloaded' && (
-              <Btn onClick={onInstallUpdate}>
-                <IconArrowUpCircle size={14} /> {t('restartAndInstall')}
+              <Btn onClick={() => onOpenUpdateWebsite?.()}>
+                <IconExternalLink size={14} /> {t('downloadFromWebsite')}
               </Btn>
             )}
           </div>
         </div>
 
         {/* Auto-check on startup toggle */}
-        <button
-          type="button"
-          onClick={() => {
-            playClick();
-            actions.setSettings({ autoCheckUpdates: !autoCheckUpdates });
-          }}
-          className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
-            autoCheckUpdates ? c.selectedBox : `${c.border} ${c.bg}`
-          } ${c.text}`}
-        >
-          <span
-            className={`flex h-4 w-4 items-center justify-center rounded border ${
-              autoCheckUpdates ? `${c.primaryBg} ${c.primaryBorder} text-[#FFFFFF]` : `${c.border} ${c.card}`
-            }`}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              playClick();
+              actions.setSettings({ autoCheckUpdates: !autoCheckUpdates });
+            }}
+            className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
+              autoCheckUpdates ? c.selectedBox : `${c.border} ${c.bg}`
+            } ${c.text}`}
           >
-            {autoCheckUpdates && <IconCheck size={11} />}
-          </span>
-          {t('autoCheckUpdatesLabel')}
-        </button>
+            <span
+              className={`flex h-4 w-4 items-center justify-center rounded border ${
+                autoCheckUpdates ? `${c.primaryBg} ${c.primaryBorder} text-[#FFFFFF]` : `${c.border} ${c.card}`
+              }`}
+            >
+              {autoCheckUpdates && <IconCheck size={11} />}
+            </span>
+            {t('autoCheckUpdatesLabel')}
+          </button>
 
-        {/* Live download progress / status message */}
-        {isDownloadingUpdate && (
-          <div className="space-y-1.5">
-            <div className={`text-xs font-semibold ${c.primaryText}`}>
-              {t('updateDownloadingTitle', { pct: updateStatus.percent || 0 })}
-            </div>
-            <div className={`h-2 w-full overflow-hidden rounded-full ${c.track}`}>
-              <div
-                className={`h-full rounded-full transition-all ${c.primaryBg}`}
-                style={{ width: `${Math.max(4, updateStatus.percent || 0)}%` }}
-              />
-            </div>
-          </div>
-        )}
+          <button
+            type="button"
+            onClick={() => api.openExternal?.(updateStatus?.releaseUrl || 'https://github.com/Karahan-code/Test/releases')}
+            className={`inline-flex items-center gap-1 text-xs font-medium hover:underline ${c.sub}`}
+          >
+            <IconExternalLink size={12} /> {t('githubReleasesLink')}
+          </button>
+        </div>
+
         {updateStatus?.state === 'not-available' && (
           <div className={`text-xs font-medium ${c.correctText}`}>{t('upToDateMsg', { v: appVersion })}</div>
         )}

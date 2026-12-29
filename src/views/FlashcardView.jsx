@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../i18n';
 import { Btn, TopControls } from '../components/ui';
 import { QuestionStem } from '../components/QuestionStem';
+import { RichQuestionText } from '../components/RichQuestionText';
+import { FolderIcon } from '../components/FolderIcons';
 import { ImageLightbox } from '../components/ImageLightbox';
 import { playClick, playComplete, playCorrect, playStep, playWrong } from '../sound';
+import { DEFAULT_FOLDER_COLOR, getFolderFullPath, getQuizFontStyle, QUIZ_FONT_STEPS } from '../utils';
 import {
   IconArrowLeft,
   IconBan,
@@ -24,9 +27,41 @@ import {
  * 1 = Again (re-queues card later in session), 2 = Got it (marks done & optionally clears Mistake Bank).
  */
 export function FlashcardView({ session, onExit }) {
-  const { c, t, actions } = useApp();
+  const { db, c, t, themeName, settings, actions } = useApp();
+  const isDark = themeName === 'dark';
   const initialCards = session.questions || [];
   const fromMistakeBank = session.kind === 'mistakes';
+
+  const fontSizeKey = settings?.quizFontSize || 'md';
+  const fontStyle = getQuizFontStyle(fontSizeKey);
+  const fontIdx = Math.max(0, QUIZ_FONT_STEPS.indexOf(fontSizeKey));
+  const stepFontSize = (delta) => {
+    const nextIdx = Math.max(0, Math.min(QUIZ_FONT_STEPS.length - 1, fontIdx + delta));
+    if (nextIdx === fontIdx) return;
+    playClick();
+    actions.setSettings({ quizFontSize: QUIZ_FONT_STEPS[nextIdx] });
+  };
+
+  const liveTest = session.testId ? db.tests.find((x) => x.id === session.testId) : null;
+  const breadcrumb = useMemo(() => {
+    if (liveTest) {
+      const fp = liveTest.folderId ? getFolderFullPath(db.folders, liveTest.folderId) : null;
+      return {
+        folderPath: fp?.path || '',
+        icon: fp?.leafIcon || fp?.rootIcon || 'folder',
+        iconColor: fp?.leafIconColor || fp?.rootIconColor || DEFAULT_FOLDER_COLOR,
+        title: liveTest.name,
+        fullTitle: fp?.path ? `${fp.path} › ${liveTest.name}` : liveTest.name,
+      };
+    }
+    return {
+      folderPath: '',
+      icon: session.kind === 'starred' ? 'star' : 'layers',
+      iconColor: session.kind === 'starred' ? '#F59E0B' : '#4285F4',
+      title: session.testName || t('flashcardMode'),
+      fullTitle: session.testName || t('flashcardMode'),
+    };
+  }, [liveTest, db.folders, session.kind, session.testName, t]);
 
   const [queue, setQueue] = useState(() => initialCards.map((q, idx) => ({ q, origIdx: idx })));
   const [cursor, setCursor] = useState(0);
@@ -182,23 +217,53 @@ export function FlashcardView({ session, onExit }) {
       {/* Header */}
       <header className="px-8 pb-3 pt-5">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button onClick={onExit} className={`rounded-full p-2 ${c.ghostBtn}`} title={t('back')}>
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <button onClick={onExit} className={`flex-none rounded-full p-2 ${c.ghostBtn}`} title={t('back')}>
               <IconArrowLeft size={18} />
             </button>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className={`text-base font-bold tabular-nums ${c.text}`}>
-                  {cursor + 1}/{queue.length}
-                </span>
-                <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${c.badgePdf}`}>
-                  {t('flashcardMode')}
-                </span>
-              </div>
-              <div className={`max-w-xs truncate text-xs ${c.sub}`}>{session.testName}</div>
+            <span className={`flex-none text-base font-bold tabular-nums ${c.text}`}>
+              {cursor + 1}/{queue.length}
+            </span>
+            <span className={`hidden flex-none rounded-full border px-2.5 py-0.5 text-[11px] font-semibold sm:inline ${c.badgePdf}`}>
+              {t('flashcardMode')}
+            </span>
+            <div
+              title={breadcrumb.fullTitle}
+              className={`flex min-w-0 max-w-[300px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs ${c.card} ${c.border}`}
+            >
+              <span style={{ color: breadcrumb.iconColor }} className="flex flex-none">
+                <FolderIcon icon={breadcrumb.icon} size={13} />
+              </span>
+              <span className="truncate">
+                {breadcrumb.folderPath && <span className={c.sub}>{breadcrumb.folderPath} › </span>}
+                <strong className={`font-semibold ${c.text}`}>{breadcrumb.title}</strong>
+              </span>
             </div>
           </div>
-          <TopControls />
+          <div className="flex flex-none items-center gap-2">
+            <div className={`hidden h-9 items-center overflow-hidden rounded-full border sm:inline-flex ${c.border} ${c.card}`}>
+              <button
+                type="button"
+                disabled={fontIdx <= 0}
+                onClick={() => stepFontSize(-1)}
+                title={t('fontSizeDecrease')}
+                className={`h-full px-2 text-xs font-bold disabled:opacity-30 ${c.ghostBtn}`}
+              >
+                A-
+              </button>
+              <span className={`h-4 w-px ${isDark ? 'bg-[#2D2F33]' : 'bg-[#DADCE0]'}`} />
+              <button
+                type="button"
+                disabled={fontIdx >= QUIZ_FONT_STEPS.length - 1}
+                onClick={() => stepFontSize(1)}
+                title={t('fontSizeIncrease')}
+                className={`h-full px-2 text-xs font-bold disabled:opacity-30 ${c.ghostBtn}`}
+              >
+                A+
+              </button>
+            </div>
+            <TopControls />
+          </div>
         </div>
         <div className={`mx-auto mt-3 h-1 max-w-3xl overflow-hidden rounded-full ${c.track}`}>
           <div className={`h-full rounded-full transition-all ${c.primaryBg}`} style={{ width: `${pct}%` }} />
@@ -278,7 +343,9 @@ export function FlashcardView({ session, onExit }) {
                           {q.optionImages?.[oi] && (
                             <img src={q.optionImages[oi]} alt={o.key} className="mb-1.5 max-h-20 rounded-lg object-contain" />
                           )}
-                          <span className={c.text}>{o.text}</span>
+                          <span className={`${fontStyle.optionCls} ${c.text}`}>
+                            <RichQuestionText text={o.text} />
+                          </span>
                         </div>
                       </div>
                     ))}
@@ -306,8 +373,8 @@ export function FlashcardView({ session, onExit }) {
                           className={`mb-2 max-h-32 cursor-zoom-in rounded-xl border object-contain ${c.border}`}
                         />
                       )}
-                      <div className={`text-lg font-bold ${c.text}`}>
-                        {correctOpt.key}) {correctOpt.text}
+                      <div className={`font-bold ${fontStyle.flashCls} ${c.text}`}>
+                        {correctOpt.key}) <RichQuestionText text={correctOpt.text} />
                       </div>
                       {correctOpt.explanation && (
                         <p className={`mt-1.5 text-sm leading-relaxed ${c.sub}`}>{correctOpt.explanation}</p>
@@ -342,7 +409,9 @@ export function FlashcardView({ session, onExit }) {
                       .filter((o) => o.explanation && o.key !== q.correct)
                       .map((o) => (
                         <div key={o.key} className={`rounded-xl border px-3.5 py-2 text-xs ${c.border} ${c.bg}`}>
-                          <span className={`font-bold ${c.text}`}>{o.key}) {o.text}: </span>
+                          <span className={`font-bold ${c.text}`}>
+                            {o.key}) <RichQuestionText text={o.text} />:{' '}
+                          </span>
                           <span className={c.sub}>{o.explanation}</span>
                         </div>
                       ))}

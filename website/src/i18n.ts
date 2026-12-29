@@ -42,6 +42,7 @@ export interface SiteCopy {
     demo: string;
     gallery: string;
     download: string;
+    changelog: string;
     faq: string;
     cta: string;
     github: string;
@@ -161,6 +162,16 @@ export interface SiteCopy {
     smartScreenStep2: string;
     privacyBanner: string;
   };
+  changelog: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    latestBadge: string;
+    viewRelease: string;
+    allReleases: string;
+    noNotes: string;
+    fallbackBullets: string[];
+  };
   faq: {
     eyebrow: string;
     title: string;
@@ -174,6 +185,7 @@ export interface SiteCopy {
     btnGithub: string;
     links: {
       github: string;
+      changelog: string;
       releases: string;
       issues: string;
       license: string;
@@ -189,6 +201,7 @@ export const copy: Record<Lang, SiteCopy> = {
       demo: 'Canlı Demo',
       gallery: 'Ekranlar',
       download: 'İndir',
+      changelog: 'Yenilikler',
       faq: 'SSS',
       cta: 'İndir',
       github: 'GitHub',
@@ -214,7 +227,7 @@ export const copy: Record<Lang, SiteCopy> = {
         pack: '.testpack',
         offline: 'Çevrimdışı',
       },
-      windowCaption: 'Test v1.7.0 — Ana Sayfa (Koyu Mod)',
+      windowCaption: 'Test v1.8.0 — Ana Sayfa (Koyu Mod)',
     },
     transform: {
       eyebrow: 'AKILLI PDF DÖNÜŞTÜRME MOTORU',
@@ -465,7 +478,7 @@ export const copy: Record<Lang, SiteCopy> = {
       smartScreenWindowTitle: 'Windows bilgisayarınızı korudu',
       smartScreenBody:
         'Microsoft Defender SmartScreen tanınmayan bir uygulamanın başlamasını engelledi. Bu uygulamayı çalıştırmak bilgisayarınızı risk altına sokabilir.',
-      smartScreenAppLine: 'Uygulama: Test Setup 1.7.0.exe',
+      smartScreenAppLine: 'Uygulama: Test Setup 1.8.0.exe',
       smartScreenPubLine: 'Yayımcı: Bilinmeyen yayımcı',
       smartScreenMoreInfo: 'Ek bilgi',
       smartScreenRunAnyway: 'Yine de çalıştır',
@@ -474,6 +487,22 @@ export const copy: Record<Lang, SiteCopy> = {
       smartScreenStep2: '② Altta beliren “Yine de çalıştır” düğmesine bas',
       privacyBanner:
         '%100 Açık Kaynak · Sıfır telemetri · Verilerin yalnızca kendi bilgisayarında saklanır · Kurulum paketinde hiçbir API anahtarı bulunmaz.',
+    },
+    changelog: {
+      eyebrow: 'SÜRÜM NOTLARI',
+      title: 'Neler yeni?',
+      subtitle: 'En son sürümlerde eklenen özellikler, hata düzeltmeleri ve iyileştirmeler.',
+      latestBadge: 'En Yeni',
+      viewRelease: 'GitHub’da gör',
+      allReleases: 'Tüm sürüm notlarını GitHub’da gör',
+      noNotes: 'Sürüm ayrıntıları için GitHub sayfasını ziyaret edin.',
+      fallbackBullets: [
+        'Derslerim sayfası, dönemlik DNO/GNO grafikleri ve klasör içi Vize/Final not hesaplayıcı.',
+        'Uygulama içi Portal Tarayıcı (eKampüs / AOSDESTEK PDF yakalama) ve akıllı toplu PDF yönlendirme.',
+        'PDF altı çizili kelime (<u>) algılama, güvenli zengin metin ve geliştirilmiş Türkçe karakter onarımı.',
+        'Yarım kalan testten devam etme, soru yazı boyutu (A-/A+), Emin Değilim (M) işareti ve paylaşılabilir PNG sonuç kartı.',
+        'Otomatik dönen yerel yedekler, .testpack çift tıklama açma ve ? klavye kısayolları rehberi.',
+      ],
     },
     faq: {
       eyebrow: 'SIKÇA SORULAN SORULAR',
@@ -498,7 +527,7 @@ export const copy: Record<Lang, SiteCopy> = {
         },
         {
           q: 'Otomatik güncelleme nasıl çalışıyor?',
-          a: 'Setup sürümünü kurduğunda uygulama açılışta GitHub Releases üzerinden yeni sürümü sessizce kontrol eder. Yeni sürüm varsa alt kısımda bildirim gösterir; tek tıkla indirip yeniden başlatarak güncelleyebilirsin. Portable sürümde ise yeni sürüm çıktığında doğrudan GitHub indirme bağlantısı sunulur.',
+          a: 'Uygulama açılışta GitHub Releases üzerinden yeni sürümü kontrol eder. Yeni bir sürüm bulunduğunda alt kısımda bildirim gösterir ve “Siteden İndir” düğmesiyle doğrudan bu sayfadaki en güncel Setup veya Portable sürümüne yönlendirir.',
         },
         {
           q: 'Hangi işletim sistemlerini destekliyor?',
@@ -513,6 +542,7 @@ export const copy: Record<Lang, SiteCopy> = {
       btnGithub: "GitHub'da Yıldızla",
       links: {
         github: 'GitHub',
+        changelog: 'Yenilikler',
         releases: 'Sürümler (Releases)',
         issues: 'Hata Bildir / Öneri',
         license: 'MIT Lisansı',
@@ -526,6 +556,7 @@ export const copy: Record<Lang, SiteCopy> = {
       demo: 'Live Demo',
       gallery: 'Screenshots',
       download: 'Download',
+      changelog: 'Changelog',
       faq: 'FAQ',
       cta: 'Download',
       github: 'GitHub',
@@ -551,7 +582,7 @@ export const copy: Record<Lang, SiteCopy> = {
         pack: '.testpack',
         offline: 'Offline',
       },
-      windowCaption: 'Test v1.7.0 — Home Dashboard (Dark Mode)',
+      windowCaption: 'Test v1.8.0 — Home Dashboard (Dark Mode)',
     },
     transform: {
       eyebrow: 'SMART PDF-TO-QUIZ ENGINE',
@@ -802,7 +833,7 @@ export const copy: Record<Lang, SiteCopy> = {
       smartScreenWindowTitle: 'Windows protected your PC',
       smartScreenBody:
         'Microsoft Defender SmartScreen prevented an unrecognized app from starting. Running this app might put your PC at risk.',
-      smartScreenAppLine: 'App: Test Setup 1.7.0.exe',
+      smartScreenAppLine: 'App: Test Setup 1.8.0.exe',
       smartScreenPubLine: 'Publisher: Unknown publisher',
       smartScreenMoreInfo: 'More info',
       smartScreenRunAnyway: 'Run anyway',
@@ -811,6 +842,22 @@ export const copy: Record<Lang, SiteCopy> = {
       smartScreenStep2: '② Click the “Run anyway” button that appears below',
       privacyBanner:
         '100% Open Source · Zero telemetry · All study data stays locally on your PC · Zero bundled API keys in any build.',
+    },
+    changelog: {
+      eyebrow: 'RELEASE NOTES',
+      title: "What's new?",
+      subtitle: 'Recent features, parsing upgrades, and quality-of-life improvements.',
+      latestBadge: 'Latest',
+      viewRelease: 'View on GitHub',
+      allReleases: 'View all releases on GitHub',
+      noNotes: 'See the GitHub Release page for full details.',
+      fallbackBullets: [
+        'Dedicated Courses page with animated Term/Cumulative GPA charts, program templates & in-folder grade calculator.',
+        'In-App Portal Browser PDF capture and Smart Batch PDF Auto-Router for multi-file drops.',
+        'MuPDF vector underline preservation (<u>), safe rich text, and upgraded Turkish character encoding repair.',
+        'Auto-save & resume unfinished tests, A-/A+ question font size, Unsure flag (M), and shareable PNG Result Card.',
+        'Rotating local auto-backups, Windows .testpack file association, and ? Keyboard Shortcuts guide.',
+      ],
     },
     faq: {
       eyebrow: 'FREQUENTLY ASKED QUESTIONS',
@@ -834,8 +881,8 @@ export const copy: Record<Lang, SiteCopy> = {
           a: 'Yes. Everything is stored locally on your machine. Any optional API keys you enter are encrypted via Windows safeStorage and are strictly excluded from .testpack exports and packaged builds.',
         },
         {
-          q: 'How do automatic updates work?',
-          a: 'The installed Setup build checks GitHub Releases silently on launch and lets you download and install updates in one click. The Portable build notifies you of new versions and links straight to the GitHub Release.',
+          q: 'How do updates work?',
+          a: 'Both Setup and Portable builds check GitHub Releases on launch and show a subtle banner whenever a new version is available, linking directly back to this website so you can grab the latest installer or portable build.',
         },
         {
           q: 'Which operating systems are supported?',
@@ -850,6 +897,7 @@ export const copy: Record<Lang, SiteCopy> = {
       btnGithub: 'Star on GitHub',
       links: {
         github: 'GitHub',
+        changelog: 'Changelog',
         releases: 'Releases',
         issues: 'Report Issue',
         license: 'MIT License',

@@ -6,6 +6,8 @@
  *   with live step highlighting callbacks, pause/resume, stop, and speed control.
  */
 
+import { stripInlineMarkup } from './utils.js';
+
 export const TTS_SPEEDS = [0.75, 0.8, 1, 1.25, 1.5, 1.75];
 export const TTS_QUICK_SPEEDS = [0.8, 1, 1.25, 1.5];
 
@@ -209,9 +211,10 @@ class TtsController {
   /** Convenience helper: read a full quiz question (stem + non-eliminated options). */
   speakQuestion(question, { readOptions = true, eliminated = {}, rate = 1, preferredVoiceUri = '' } = {}) {
     if (!question) return false;
-    const langCode = detectTextLang(question.text);
+    const strippedStem = stripInlineMarkup(question.text);
+    const langCode = detectTextLang(strippedStem);
     const isTr = langCode.startsWith('tr');
-    const cleanStem = String(question.text || '')
+    const cleanStem = strippedStem
       .replace(/\n+/g, '. ')
       .replace(/•\s*/g, '')
       .replace(/_{3,}|-{3,}/g, isTr ? ' boşluk ' : ' blank ')
@@ -222,7 +225,7 @@ class TtsController {
     if (readOptions && Array.isArray(question.options)) {
       for (const o of question.options) {
         if (eliminated?.[o.key]) continue;
-        const optTxt = String(o.text || '').trim();
+        const optTxt = stripInlineMarkup(o.text).trim();
         if (!optTxt) continue;
         const prefix = isTr ? `${o.key} şıkkı: ` : `Option ${o.key}: `;
         segments.push({ step: o.key, text: prefix + optTxt, lang: langCode });
@@ -234,7 +237,7 @@ class TtsController {
 
   /** Speak a single hint or explanation snippet cleanly. */
   speakSnippet(step, text, { rate = 1, preferredVoiceUri = '' } = {}) {
-    const clean = String(text || '').trim();
+    const clean = stripInlineMarkup(text).trim();
     if (!clean) return false;
     return this.speakSegments([{ step, text: clean, lang: detectTextLang(clean) }], { rate, preferredVoiceUri });
   }

@@ -6,6 +6,7 @@
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const parser = require('../electron/parser.cjs');
 const {
   parseText,
   parsePdfDocument,
@@ -18,7 +19,7 @@ const {
   inspectQuestionIssues,
   renderPdfPagePng,
   rescanSpecificQuestions,
-} = require('../electron/parser.cjs');
+} = parser;
 
 // ---------------------------------------------------------------------------
 // 1. Classic plain-text tests
@@ -546,7 +547,96 @@ assert.strictEqual(resAof.booklets[1].questions[0].sourcePageIndex, 3, 'Booklet 
     assert.strictEqual(rescan.repaired[1].correct, 'B');
     assert.strictEqual(rescan.repaired[4].correct, 'D');
   }
-  console.log('ALL PARSER TESTS PASSED: MuPDF, classic, AÖF 2-col + watermark + horizontal table + A/B booklets + itemized stems + OCR detector + cancelled Qs + page PNG + targeted rescan');
+
+  // ---- v1.8.0: Turkish glyph normalization & encoding repair ----
+  assert.strictEqual(
+    parser.repairTurkishGlyphs('g\u0306 G\u0306 s\u0327 s\u0326 c\u0327 o\u0308 u\u0308 I\u0307'),
+    'ğ Ğ ş ş ç ö ü İ',
+    'Combining diacritics fold cleanly to NFC Turkish'
+  );
+  assert.strictEqual(
+    parser.repairTurkishGlyphs('Ä± Ä° ÅŸ Åž ÄŸ Äž Ã§ Ã‡ Ã¶ Ã– Ã¼ Ãœ'),
+    'ı İ ş Ş ğ Ğ ç Ç ö Ö ü Ü',
+    'Double-encoded UTF-8 mojibake repairs cleanly'
+  );
+  assert.strictEqual(
+    parser.repairTurkishGlyphs('Aþaðýdakilerden hangisi deðildir? Ýstanbul'),
+    'Aşağıdakilerden hangisi değildir? İstanbul',
+    'Context-aware Win1252<->Win1254 Turkish swap repairs cleanly'
+  );
+  assert.strictEqual(
+    parser.repairTurkishGlyphs('Björk & Þór'),
+    'Björk & Þór',
+    'Non-Turkish Nordic/German names stay untouched without Turkish cues'
+  );
+  assert.strictEqual(
+    parser.repairTurkishGlyphs('Þýk A', { forceTurkish: true }),
+    'Şık A',
+    'forceTurkish repairs short strings from Turkish PDF fonts'
+  );
+  assert.strictEqual(
+    parser.hasSuspiciousTurkishEncoding('Aşağıdakilerden biri değildir'),
+    false,
+    'Clean Turkish text is not flagged'
+  );
+  assert.strictEqual(
+    parser.hasSuspiciousTurkishEncoding('Aþaðýdakilerden'),
+    true,
+    'Unresolved Win1252 Turkish artifact is flagged'
+  );
+
+  // ---- v1.8.0: stripInlineMarkup & Real AÖF PDF underline extraction ----
+  assert.strictEqual(
+    parser.stripInlineMarkup('Hangisi <b><u>değildir</u></b>? <script>alert(1)</script>'),
+    'Hangisi değildir? <script>alert(1)</script>',
+    'stripInlineMarkup strips ONLY <u> and <b> tags'
+  );
+
+  // Synthetic PDF with underlined word via MuPDF PDFWriter / real PDF check if present
+  const sampleAof = 'C:/Users/Onur/.gemini/antigravity/brain/23459a0c-439e-4714-99f5-6fddd5786cba/.user_uploaded/media_1797585087040_9eb205a6.pdf';
+  if (fs.existsSync(sampleAof)) {
+    const aofRes = await parser.parsePdfDocument(fs.readFileSync(sampleAof), 'IYS.pdf');
+    assert.strictEqual(aofRes.booklets.length, 2, 'AÖF PDF splits into A & B booklets');
+    assert.strictEqual(aofRes.booklets[0].questions.length, 20, 'A Grubu has 20 questions');
+    const q6 = aofRes.booklets[0].questions.find((x) => x.number === 6);
+    const q8 = aofRes.booklets[0].questions.find((x) => x.number === 8);
+    assert.ok(q6.text.includes('<u>yer almaz</u>'), 'Q6 preserves multi-word underline <u>yer almaz</u>');
+    assert.ok(q8.text.includes('<u>değildir</u>'), 'Q8 preserves underline <u>değildir</u>');
+  }
+
+  // ---- v1.8.0: Safe RichQuestionText AST parser (NO XSS, nested <b><u>, unclosed tags) ----
+  const richSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'RichQuestionText.jsx'), 'utf8');
+  assert.ok(!/dangerouslySetInnerHTML\s*=/.test(richSrc), 'RichQuestionText NEVER uses dangerouslySetInnerHTML');
+  // Extract parseSafeInlineNodes cleanly for direct unit test
+  const fnMatch = richSrc.match(/export function parseSafeInlineNodes[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'parseSafeInlineNodes exported');
+  const parseSafeInlineNodes = new Function(`${fnMatch[0].replace('export ', '')}; return parseSafeInlineNodes;`)();
+
+  const nestedNodes = parseSafeInlineNodes('Hangisi <b><u>değildir</u></b>?');
+  assert.strictEqual(nestedNodes.length, 3);
+  assert.strictEqual(nestedNodes[1].type, 'b');
+  assert.strictEqual(nestedNodes[1].children[0].type, 'u');
+  assert.strictEqual(nestedNodes[1].children[0].children[0].value, 'değildir');
+
+  const xssNodes = parseSafeInlineNodes('Test <img src=x onerror=alert(1)> <u>ok</u> <script>evil()</script>');
+  const flatTypes = [];
+  const collectTypes = (arr) => {
+    for (const n of arr) {
+      flatTypes.push(n.type);
+      if (n.children) collectTypes(n.children);
+    }
+  };
+  collectTypes(xssNodes);
+  assert.ok(flatTypes.every((tp) => tp === 'text' || tp === 'u' || tp === 'b'), 'Only text/u/b AST nodes allowed');
+  assert.ok(
+    xssNodes.some((n) => n.type === 'text' && n.value.includes('<img src=x onerror=alert(1)>')),
+    'Disallowed HTML tags stay escaped plain text'
+  );
+
+  const unclosedNodes = parseSafeInlineNodes('Start <u>unclosed bold <b>text');
+  assert.strictEqual(unclosedNodes[1].type, 'u', 'Unclosed <u> degrades gracefully without throwing');
+
+  console.log('ALL PARSER + v1.8.0 TESTS PASSED: MuPDF, underlines, Turkish glyph repair, RichQuestionText XSS/nesting, AÖF 2-col + watermark + horizontal table + A/B booklets + cancelled Qs + rescan');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

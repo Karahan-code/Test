@@ -3,12 +3,14 @@ import { createPortal } from 'react-dom';
 import { useApp } from '../i18n';
 import { Btn } from './ui';
 import { ImageLightbox } from './ImageLightbox';
+import { RichQuestionText } from './RichQuestionText';
 import {
   IconArrowLeft,
   IconBulb,
   IconCheck,
   IconEye,
   IconFile,
+  IconFolder,
   IconNote,
   IconPlay,
   IconSearch,
@@ -178,7 +180,7 @@ export function GlobalSearchModal({ initialQuery = '', onOpenFolder, onOpenTest,
               </div>
 
               <p className={`whitespace-pre-line text-base font-bold leading-relaxed ${c.text}`}>
-                {formatStemForDisplay(previewItem.question.text)}
+                <RichQuestionText text={formatStemForDisplay(previewItem.question.text)} />
               </p>
 
               {previewItem.question.questionImage && (
@@ -202,7 +204,7 @@ export function GlobalSearchModal({ initialQuery = '', onOpenFolder, onOpenTest,
                     >
                       <div className={c.text}>
                         <b className="mr-2">{o.key})</b>
-                        {o.text}
+                        <RichQuestionText text={o.text} />
                         {isRight && <span className={`ml-2 text-xs font-bold ${c.correctText}`}>✓ {t('correctAnswer')}</span>}
                       </div>
                       {previewItem.question.optionImages?.[oi] && (

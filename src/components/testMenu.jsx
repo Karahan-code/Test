@@ -13,10 +13,11 @@ import {
 import { getTestHintCoverage } from '../utils';
 
 /** Shared menu items for a saved test (sidebar rows + dashboard cards/tiles/list/details). */
-export function testMenuItems(test, t, onAction) {
+export function testMenuItems(test, t, onAction, { hasInProgress = false } = {}) {
   const cov = getTestHintCoverage(test);
   return [
-    { label: t('start'), icon: <IconPlay size={14} />, onClick: () => onAction('start', test) },
+    hasInProgress && { label: t('resumeTestBtn'), icon: <IconPlay size={14} />, onClick: () => onAction('resume', test) },
+    { label: hasInProgress ? t('startFreshBtn') : t('start'), icon: <IconPlay size={14} />, onClick: () => onAction('start', test) },
     { label: t('generateAiMenu'), icon: <IconSparkles size={15} />, onClick: () => onAction('enrich', test) },
     {
       label: cov.hasAny ? t('editHintsTextMenu') : t('manualTextImportMenu'),

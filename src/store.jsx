@@ -7,12 +7,28 @@ import { canMoveFolder, DEFAULT_FOLDER_COLOR, getDescendantFolderIds, LETTERS, u
 
 const api = typeof window !== 'undefined' ? window.api : undefined;
 
+const DEFAULT_GRADE_SCALE = [
+  { letter: 'AA', minScore: 84, points: 4.0 },
+  { letter: 'AB', minScore: 77, points: 3.7 },
+  { letter: 'BA', minScore: 71, points: 3.3 },
+  { letter: 'BB', minScore: 66, points: 3.0 },
+  { letter: 'BC', minScore: 61, points: 2.7 },
+  { letter: 'CB', minScore: 56, points: 2.3 },
+  { letter: 'CC', minScore: 50, points: 2.0 },
+  { letter: 'CD', minScore: 46, points: 1.7 },
+  { letter: 'DC', minScore: 40, points: 1.3 },
+  { letter: 'DD', minScore: 33, points: 1.0 },
+  { letter: 'FF', minScore: 0, points: 0.0 },
+];
+
 const fallbackDb = () => ({
-  version: 6,
+  version: 7,
   folders: [],
   tests: [],
+  courses: [],
   questionStats: {},
   mixAttempts: [],
+  inProgressSessions: {},
   settings: {
     theme: 'dark',
     lang: null,
@@ -42,6 +58,17 @@ const fallbackDb = () => ({
     dailyGoal: 50,
     examCountdown: { title: '', date: '' },
     showGoalStrip: true,
+    quizFontSize: 'md',
+    shuffleRegularQuestions: false,
+    shuffleRegularOptions: false,
+    gradeScale: DEFAULT_GRADE_SCALE,
+    defaultMidtermWeight: 30,
+    defaultFinalWeight: 70,
+    targetCredits: 120,
+    portalBookmarks: [
+      { title: 'eKampüs', url: 'https://ekampus.anadolu.edu.tr' },
+      { title: 'AOSDESTEK', url: 'https://aosdestek.anadolu.edu.tr' },
+    ],
     viewMode: 'cards',
     sortBy: 'name',
     sortDir: 'asc',
@@ -61,8 +88,10 @@ const bridge = api || {
       return {
         ...base,
         ...parsed,
+        courses: Array.isArray(parsed.courses) ? parsed.courses : [],
         questionStats: parsed.questionStats || {},
         mixAttempts: Array.isArray(parsed.mixAttempts) ? parsed.mixAttempts : [],
+        inProgressSessions: parsed.inProgressSessions && typeof parsed.inProgressSessions === 'object' ? parsed.inProgressSessions : {},
         settings: {
           ...base.settings,
           ...(parsed.settings || {}),
@@ -76,7 +105,7 @@ const bridge = api || {
   },
   saveDb: async (db) => localStorage.setItem('test-db', JSON.stringify(db)),
   getDataPath: async () => 'localStorage (browser preview)',
-  getAppVersion: async () => '1.7.0',
+  getAppVersion: async () => '1.8.0',
   openDataFolder: async () => {},
   openExternal: async (url) => window.open(url, '_blank', 'noopener'),
   setWindowTheme: async () => {},
@@ -90,9 +119,30 @@ const bridge = api || {
   checkForUpdates: async () => ({ ok: false, error: 'Electron required' }),
   downloadUpdate: async () => ({ ok: false, error: 'Electron required' }),
   installUpdate: async () => ({ ok: false }),
-  getUpdateInfo: async () => ({ isPortable: false, isPackaged: false, version: '1.7.0' }),
+  getUpdateInfo: async () => ({ isPortable: false, isPackaged: false, currentVersion: '1.8.0', websiteUrl: 'https://karahan-code.github.io/Test/' }),
   onUpdateStatus: () => () => {},
   onNavCommand: () => () => {},
+  onOpenedTestPack: () => () => {},
+  consumePendingTestPack: async () => null,
+  writeClipboardPng: async () => ({ ok: false, error: 'Electron required' }),
+  savePngFile: async ({ defaultName, dataUrl }) => {
+    try {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = defaultName || 'test-result.png';
+      a.click();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+  },
+  listAutoBackups: async () => [],
+  createAutoBackup: async () => ({ ok: false, list: [] }),
+  readAutoBackup: async () => ({ ok: false }),
+  openBackupsFolder: async () => {},
+  openPortalBrowser: async () => ({ ok: false, error: 'Electron required' }),
+  onPortalPdfCaptured: () => () => {},
+  readCapturedPdf: async () => ({ ok: false }),
   saveTestPackFile: async ({ defaultName, content }) => {
     try {
       const blob = new Blob([content], { type: 'application/json' });
@@ -269,8 +319,14 @@ export function AppProvider({ children }) {
             const doomedTests = d.tests.filter((x) => x.folderId && doomed.has(x.folderId));
             for (const dt of doomedTests) {
               for (const q of dt.questions || []) delete d.questionStats?.[q.id];
+              if (d.inProgressSessions) delete d.inProgressSessions[dt.id];
             }
             d.tests = d.tests.filter((x) => !x.folderId || !doomed.has(x.folderId));
+            if (Array.isArray(d.courses)) {
+              for (const cr of d.courses) {
+                if (cr.linkedFolderId && doomed.has(cr.linkedFolderId)) cr.linkedFolderId = null;
+              }
+            }
           } else {
             const up = target.parentId || null;
             d.folders = d.folders
@@ -279,6 +335,11 @@ export function AppProvider({ children }) {
             d.tests.forEach((x) => {
               if (x.folderId === id) x.folderId = up;
             });
+            if (Array.isArray(d.courses)) {
+              for (const cr of d.courses) {
+                if (cr.linkedFolderId === id) cr.linkedFolderId = null;
+              }
+            }
           }
           return d;
         }),
@@ -492,6 +553,222 @@ export function AppProvider({ children }) {
         mutate((d) => {
           if (!Array.isArray(d.mixAttempts)) d.mixAttempts = [];
           d.mixAttempts.push(attempt);
+          return d;
+        }),
+      saveInProgressSession: (sessionKey, payload) =>
+        mutate((d) => {
+          if (!sessionKey) return d;
+          if (!d.inProgressSessions || typeof d.inProgressSessions !== 'object') d.inProgressSessions = {};
+          d.inProgressSessions[sessionKey] = {
+            ...payload,
+            updatedAt: new Date().toISOString(),
+          };
+          return d;
+        }),
+      clearInProgressSession: (sessionKey) =>
+        mutate((d) => {
+          if (!sessionKey || !d.inProgressSessions) return d;
+          delete d.inProgressSessions[sessionKey];
+          return d;
+        }),
+      removeTestHints: (testId, scope = 'hints_only') =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x) return d;
+          x.questions = x.questions.map((q) => {
+            if (scope === 'all') {
+              return {
+                ...q,
+                hint: '',
+                explanation: '',
+                options: (q.options || []).map((o) => ({ ...o, explanation: '' })),
+              };
+            }
+            return { ...q, hint: '' };
+          });
+          return d;
+        }),
+      restoreTestHints: (testId, snapshot) =>
+        mutate((d) => {
+          const x = d.tests.find((tt) => tt.id === testId);
+          if (!x || !Array.isArray(snapshot)) return d;
+          const byId = new Map(snapshot.map((s) => [s.id, s]));
+          x.questions = x.questions.map((q) => {
+            const old = byId.get(q.id);
+            if (!old) return q;
+            return {
+              ...q,
+              hint: old.hint || '',
+              explanation: old.explanation || '',
+              options: (q.options || []).map((o, idx) => ({
+                ...o,
+                explanation: old.options?.[idx]?.explanation || '',
+              })),
+            };
+          });
+          return d;
+        }),
+      addCourse: (courseData, { createFolders = false, ensureSubfolders = false } = {}) => {
+        const courseId = uid();
+        mutate((d) => {
+          if (!Array.isArray(d.courses)) d.courses = [];
+          const now = new Date().toISOString();
+          const color = courseData.color || DEFAULT_FOLDER_COLOR;
+          const icon = courseData.icon || 'graduation-cap';
+          let linkedFolderId = courseData.linkedFolderId || null;
+
+          if (createFolders && !linkedFolderId) {
+            const rootId = uid();
+            d.folders.push({
+              id: rootId,
+              name: (courseData.name || 'Ders').trim(),
+              parentId: null,
+              color,
+              icon,
+              iconColor: '',
+              createdAt: now,
+            });
+            for (const sub of ['Vize', 'Final', 'Yaz Okulu']) {
+              d.folders.push({
+                id: uid(),
+                name: sub,
+                parentId: rootId,
+                color,
+                icon: 'folder',
+                iconColor: '',
+                createdAt: now,
+              });
+            }
+            linkedFolderId = rootId;
+          } else if (linkedFolderId && ensureSubfolders) {
+            const existingNames = new Set(
+              d.folders
+                .filter((f) => f.parentId === linkedFolderId)
+                .map((f) => f.name.trim().toLocaleLowerCase('tr-TR'))
+            );
+            const parent = d.folders.find((f) => f.id === linkedFolderId);
+            const subColor = parent?.color || color;
+            for (const sub of ['Vize', 'Final', 'Yaz Okulu']) {
+              if (!existingNames.has(sub.toLocaleLowerCase('tr-TR'))) {
+                d.folders.push({
+                  id: uid(),
+                  name: sub,
+                  parentId: linkedFolderId,
+                  color: subColor,
+                  icon: 'folder',
+                  iconColor: '',
+                  createdAt: now,
+                });
+              }
+            }
+          }
+
+          d.courses.push({
+            id: courseId,
+            name: (courseData.name || '').trim() || 'Ders',
+            code: (courseData.code || '').trim(),
+            termIndex: Number(courseData.termIndex) >= 1 ? Math.round(Number(courseData.termIndex)) : 1,
+            termLabel: (courseData.termLabel || courseData.term || `${courseData.termIndex || 1}. Dönem`).trim(),
+            credits: Number(courseData.credits) >= 0 ? Number(courseData.credits) : 5,
+            status: courseData.status || 'active',
+            midterm: courseData.midterm ?? null,
+            final: courseData.final ?? null,
+            resit: courseData.resit ?? null,
+            summerSchool: courseData.summerSchool ?? courseData.summerOrMakeup ?? null,
+            summerSchoolFull: !!courseData.summerSchoolFull,
+            midtermWeight: Number.isFinite(Number(courseData.midtermWeight)) ? Number(courseData.midtermWeight) : 30,
+            finalWeight: Number.isFinite(Number(courseData.finalWeight)) ? Number(courseData.finalWeight) : 70,
+            extraComponents: Array.isArray(courseData.extraComponents) ? courseData.extraComponents : [],
+            manualLetterGrade: (courseData.manualLetterGrade || '').trim().toUpperCase(),
+            isRepeatedFromId: courseData.isRepeatedFromId || null,
+            linkedFolderId,
+            color,
+            icon,
+            createdAt: now,
+          });
+          return d;
+        });
+        return courseId;
+      },
+      addCoursesBatch: (items, { createFolders = false } = {}) =>
+        mutate((d) => {
+          if (!Array.isArray(d.courses)) d.courses = [];
+          const now = new Date().toISOString();
+          for (const item of items || []) {
+            if (!item || !String(item.name || '').trim()) continue;
+            const color = item.color || DEFAULT_FOLDER_COLOR;
+            const icon = item.icon || 'book-open';
+            let linkedFolderId = item.linkedFolderId || null;
+            if (createFolders && !linkedFolderId) {
+              const rootId = uid();
+              d.folders.push({
+                id: rootId,
+                name: item.name.trim(),
+                parentId: null,
+                color,
+                icon,
+                iconColor: '',
+                createdAt: now,
+              });
+              for (const sub of ['Vize', 'Final', 'Yaz Okulu']) {
+                d.folders.push({
+                  id: uid(),
+                  name: sub,
+                  parentId: rootId,
+                  color,
+                  icon: 'folder',
+                  iconColor: '',
+                  createdAt: now,
+                });
+              }
+              linkedFolderId = rootId;
+            }
+            const tIdx = Number(item.termIndex) >= 1 ? Math.round(Number(item.termIndex)) : 1;
+            d.courses.push({
+              id: uid(),
+              name: item.name.trim(),
+              code: (item.code || '').trim(),
+              termIndex: tIdx,
+              termLabel: (item.termLabel || item.term || `${tIdx}. Dönem`).trim(),
+              credits: Number(item.credits) >= 0 ? Number(item.credits) : 5,
+              status: item.status || 'planned',
+              midterm: item.midterm ?? null,
+              final: item.final ?? null,
+              resit: item.resit ?? null,
+              summerSchool: item.summerSchool ?? item.summerOrMakeup ?? null,
+              summerSchoolFull: !!item.summerSchoolFull,
+              midtermWeight: Number.isFinite(Number(item.midtermWeight))
+                ? Number(item.midtermWeight)
+                : Number.isFinite(Number(d.settings?.defaultMidtermWeight))
+                  ? Number(d.settings.defaultMidtermWeight)
+                  : 30,
+              finalWeight: Number.isFinite(Number(item.finalWeight))
+                ? Number(item.finalWeight)
+                : Number.isFinite(Number(d.settings?.defaultFinalWeight))
+                  ? Number(d.settings.defaultFinalWeight)
+                  : 70,
+              extraComponents: Array.isArray(item.extraComponents) ? item.extraComponents : [],
+              manualLetterGrade: (item.manualLetterGrade || '').trim().toUpperCase(),
+              isRepeatedFromId: item.isRepeatedFromId || null,
+              linkedFolderId,
+              color,
+              icon,
+              createdAt: now,
+            });
+          }
+          return d;
+        }),
+      updateCourse: (id, patch) =>
+        mutate((d) => {
+          if (!Array.isArray(d.courses)) return d;
+          const cr = d.courses.find((c) => c.id === id);
+          if (cr) Object.assign(cr, patch);
+          return d;
+        }),
+      deleteCourse: (id) =>
+        mutate((d) => {
+          if (!Array.isArray(d.courses)) return d;
+          d.courses = d.courses.filter((c) => c.id !== id);
           return d;
         }),
       importTestPack: (pack, opts = {}) =>

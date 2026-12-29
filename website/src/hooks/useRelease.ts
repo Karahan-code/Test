@@ -17,7 +17,7 @@ const CACHE_KEY = 'test-gh-release-v1';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 const FALLBACK_RELEASE: ReleaseInfo = {
-  version: 'v1.7.0',
+  version: 'v1.8.0',
   setupUrl: FALLBACK_URL,
   setupSizeMB: null,
   portableUrl: FALLBACK_URL,

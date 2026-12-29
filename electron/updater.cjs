@@ -1,9 +1,10 @@
 'use strict';
 /**
- * Automatic App Updater via GitHub Releases (Karahan-code/Test):
- *  - Installed NSIS Setup build: uses electron-updater (autoDownload = false, unsigned community-build safe).
- *  - Portable build (process.env.PORTABLE_EXECUTABLE_FILE) or unpackaged dev manual check:
- *    queries GitHub Releases API to detect newer versions and open the release page externally.
+ * App Update Checker via GitHub Releases (Karahan-code/Test):
+ *  - Checks https://api.github.com/repos/Karahan-code/Test/releases/latest cleanly for BOTH Setup & Portable builds.
+ *  - Never silently auto-downloads installers in the background.
+ *  - Directs users to https://karahan-code.github.io/Test/ ("Siteden İndir ↗ / Download from Website ↗")
+ *    with release notes preview and a secondary link to GitHub Releases.
  */
 const { app } = require('electron');
 
@@ -11,6 +12,7 @@ const GH_OWNER = 'Karahan-code';
 const GH_REPO = 'Test';
 const GH_LATEST_API = `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/releases/latest`;
 const GH_RELEASES_URL = `https://github.com/${GH_OWNER}/${GH_REPO}/releases/latest`;
+const WEBSITE_URL = 'https://karahan-code.github.io/Test/';
 
 function parseSemver(raw) {
   const clean = String(raw || '').trim().replace(/^v/i, '').split('-')[0];
@@ -27,34 +29,20 @@ function compareSemver(a, b) {
   return 0;
 }
 
-function normalizeReleaseNotes(notes) {
-  if (!notes) return '';
-  if (typeof notes === 'string') return notes.trim();
-  if (Array.isArray(notes)) {
-    return notes
-      .map((n) => (typeof n === 'string' ? n : n?.note || ''))
-      .filter(Boolean)
-      .join('\n\n')
-      .trim();
-  }
-  return '';
-}
-
 function createUpdater({ sendStatus }) {
   const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
   const isPackaged = app.isPackaged;
-  const currentVersion = app.getVersion() || '1.6.0';
+  const currentVersion = app.getVersion() || '1.8.0';
 
-  let autoUpdater = null;
   let state = {
-    state: 'idle', // idle | checking | available | not-available | downloading | downloaded | error
+    state: 'idle', // idle | checking | available | not-available | error
     isPortable,
     isPackaged,
     currentVersion,
     version: null,
     releaseNotes: '',
     releaseUrl: GH_RELEASES_URL,
-    percent: 0,
+    websiteUrl: WEBSITE_URL,
     checkedAt: null,
     error: null,
   };
@@ -65,68 +53,7 @@ function createUpdater({ sendStatus }) {
     return state;
   };
 
-  // Wire electron-updater ONLY for installed NSIS Setup packaged builds
-  if (isPackaged && !isPortable) {
-    try {
-      const mod = require('electron-updater');
-      autoUpdater = mod.autoUpdater;
-      autoUpdater.autoDownload = false;
-      autoUpdater.autoInstallOnAppQuit = true;
-      autoUpdater.allowPrerelease = false;
-      // Avoid signature mismatch errors on unsigned community builds
-      if (typeof autoUpdater.verifyUpdateCodeSignature === 'function') {
-        autoUpdater.verifyUpdateCodeSignature = async () => null;
-      }
-
-      autoUpdater.on('checking-for-update', () => {
-        emit({ state: 'checking', error: null, checkedAt: new Date().toISOString() });
-      });
-      autoUpdater.on('update-available', (info) => {
-        emit({
-          state: 'available',
-          version: info?.version || null,
-          releaseNotes: normalizeReleaseNotes(info?.releaseNotes),
-          releaseUrl: info?.version
-            ? `https://github.com/${GH_OWNER}/${GH_REPO}/releases/tag/v${info.version}`
-            : GH_RELEASES_URL,
-          percent: 0,
-          error: null,
-          checkedAt: new Date().toISOString(),
-        });
-      });
-      autoUpdater.on('update-not-available', () => {
-        emit({ state: 'not-available', version: null, error: null, checkedAt: new Date().toISOString() });
-      });
-      autoUpdater.on('download-progress', (prog) => {
-        emit({
-          state: 'downloading',
-          percent: Math.max(0, Math.min(100, Math.round(prog?.percent || 0))),
-          error: null,
-        });
-      });
-      autoUpdater.on('update-downloaded', (info) => {
-        emit({
-          state: 'downloaded',
-          version: info?.version || state.version,
-          releaseNotes: normalizeReleaseNotes(info?.releaseNotes) || state.releaseNotes,
-          percent: 100,
-          error: null,
-        });
-      });
-      autoUpdater.on('error', (err) => {
-        emit({
-          state: 'error',
-          error: String(err?.message || err || 'Update error').slice(0, 200),
-          checkedAt: new Date().toISOString(),
-        });
-      });
-    } catch (err) {
-      console.warn('[updater] electron-updater unavailable, falling back to GitHub API:', err.message || err);
-      autoUpdater = null;
-    }
-  }
-
-  async function checkViaGithubApi() {
+  async function checkForUpdates({ silent = false } = {}) {
     emit({ state: 'checking', error: null, checkedAt: new Date().toISOString() });
     try {
       const ctrl = new AbortController();
@@ -145,7 +72,10 @@ function createUpdater({ sendStatus }) {
       }
 
       if (res.status === 404) {
-        return emit({ state: 'not-available', version: null, error: null, checkedAt: new Date().toISOString() });
+        return {
+          ok: true,
+          status: emit({ state: 'not-available', version: null, error: null, checkedAt: new Date().toISOString() }),
+        };
       }
       if (!res.ok) {
         throw new Error(`GitHub API HTTP ${res.status}`);
@@ -157,71 +87,54 @@ function createUpdater({ sendStatus }) {
       const url = String(data?.html_url || GH_RELEASES_URL);
 
       if (latestVer && compareSemver(latestVer, currentVersion) > 0) {
-        return emit({
-          state: 'available',
-          version: latestVer,
+        return {
+          ok: true,
+          status: emit({
+            state: 'available',
+            version: latestVer,
+            releaseNotes: notes,
+            releaseUrl: url,
+            websiteUrl: WEBSITE_URL,
+            error: null,
+            checkedAt: new Date().toISOString(),
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: emit({
+          state: 'not-available',
+          version: null,
           releaseNotes: notes,
           releaseUrl: url,
+          websiteUrl: WEBSITE_URL,
           error: null,
           checkedAt: new Date().toISOString(),
-        });
-      }
-      return emit({
-        state: 'not-available',
-        version: null,
-        releaseNotes: notes,
-        releaseUrl: url,
-        error: null,
-        checkedAt: new Date().toISOString(),
-      });
+        }),
+      };
     } catch (err) {
-      return emit({
-        state: 'error',
-        error: String(err?.message || err || 'Network error').slice(0, 200),
-        checkedAt: new Date().toISOString(),
-      });
-    }
-  }
-
-  async function checkForUpdates({ silent = false } = {}) {
-    if (autoUpdater) {
-      try {
-        await autoUpdater.checkForUpdates();
-        return { ok: true, status: state };
-      } catch (err) {
-        const msg = String(err?.message || err || 'Update check failed').slice(0, 200);
-        if (!silent) emit({ state: 'error', error: msg, checkedAt: new Date().toISOString() });
-        return { ok: false, error: msg, status: state };
+      const msg = String(err?.message || err || 'Network error').slice(0, 200);
+      if (silent) {
+        emit({ state: 'idle', error: null });
+      } else {
+        emit({ state: 'error', error: msg, checkedAt: new Date().toISOString() });
       }
+      return { ok: false, error: msg, status: state };
     }
-    const next = await checkViaGithubApi();
-    if (silent && next.state === 'error') {
-      emit({ state: 'idle', error: null });
-    }
-    return { ok: next.state !== 'error', status: state, error: next.error };
   }
 
+  // Redirects both Setup & Portable users to https://karahan-code.github.io/Test/
   async function downloadUpdate() {
-    if (!autoUpdater) {
-      return { ok: false, portable: true, releaseUrl: state.releaseUrl || GH_RELEASES_URL };
-    }
-    try {
-      emit({ state: 'downloading', percent: 0, error: null });
-      await autoUpdater.downloadUpdate();
-      return { ok: true };
-    } catch (err) {
-      const msg = String(err?.message || err || 'Download failed').slice(0, 200);
-      emit({ state: 'error', error: msg });
-      return { ok: false, error: msg };
-    }
+    return {
+      ok: true,
+      redirectWebsite: true,
+      websiteUrl: WEBSITE_URL,
+      releaseUrl: state.releaseUrl || GH_RELEASES_URL,
+    };
   }
 
   function installUpdate() {
-    if (autoUpdater && state.state === 'downloaded') {
-      autoUpdater.quitAndInstall(false, true);
-      return { ok: true };
-    }
-    return { ok: false };
+    return { ok: false, redirectWebsite: true, websiteUrl: WEBSITE_URL };
   }
 
   function getInfo() {
@@ -230,11 +143,11 @@ function createUpdater({ sendStatus }) {
       isPortable,
       isPackaged,
       currentVersion,
-      canAutoInstall: Boolean(autoUpdater),
+      websiteUrl: WEBSITE_URL,
     };
   }
 
-  return { checkForUpdates, downloadUpdate, installUpdate, getInfo, isPortable, isPackaged };
+  return { checkForUpdates, downloadUpdate, installUpdate, getInfo, isPortable, isPackaged, WEBSITE_URL };
 }
 
-module.exports = { createUpdater, compareSemver };
+module.exports = { createUpdater, compareSemver, WEBSITE_URL };
